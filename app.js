@@ -153,7 +153,8 @@
       else confirm.textContent = trump ? `Подтвердить ${G.symbols[value]} ${G.suitNames[value]}` : `Подтвердить ставку ${value}`;
     }
     for (const option of options) option.onclick = () => {
-      selectedDecision = {phase, value:valueOf(option)};
+      const value = valueOf(option);
+      selectedDecision = phase === "bid" && selectedDecision?.value === value ? null : {phase, value};
       paint();
     };
     confirm.onclick = () => {
