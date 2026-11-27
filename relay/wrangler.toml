@@ -1,0 +1,11 @@
+name = "sorok-odin-turn"
+main = "worker.mjs"
+compatibility_date = "2026-11-27"
+
+[vars]
+GAME_ORIGIN = "https://etologin.github.io"
+
+[[ratelimits]]
+name = "ISSUER_LIMIT"
+namespace_id = "4101"
+simple = { limit = 20, period = 60 }

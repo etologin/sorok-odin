@@ -1,1 +1,3 @@
 /android/build/
+/relay/.wrangler/
+/relay/.dev.vars*
