@@ -7,11 +7,13 @@ const RoomVoice = (() => {
     let wantsMic = false, micRequest = 0, error = "";
 
     function refreshMute() {
-      const enabled = wantsMic && !waiting && ownSeat !== forcedSeat;
+      const choosing = forcedSeat !== null && ownSeat === forcedSeat;
+      const enabled = wantsMic && !waiting && !choosing;
       microphone?.getAudioTracks().forEach(track => {track.enabled = enabled;});
       for (const [id, link] of calls) {
         if (!link.audio) continue;
-        link.audio.muted = waiting || roster.find(p => p.id === id)?.seat === forcedSeat;
+        const peer = roster.find(p => p.id === id);
+        link.audio.muted = waiting || choosing || (forcedSeat !== null && peer?.seat === forcedSeat);
         playRemote(link.audio);
       }
     }
@@ -146,6 +148,11 @@ const RoomVoice = (() => {
           return;
         }
         microphone = stream;
+        stream.getAudioTracks().forEach(track => track.addEventListener("ended", () => {
+          if (microphone !== stream) return;
+          releaseMic();
+          changed();
+        }, {once:true}));
         refreshMute();
         source = context.createMediaStreamSource(stream);
         source.connect(outgoing);
@@ -167,6 +174,7 @@ const RoomVoice = (() => {
       toggle, toggleMicrophone, update, receive, stop,
       get active() {return Boolean(context);},
       get microphoneOn() {return wantsMic;},
+      get microphoneReady() {return Boolean(microphone?.getAudioTracks().some(track => track.readyState === "live"));},
       get forcedMute() {return ownSeat !== null && ownSeat === forcedSeat;},
       get error() {return error;}
     };
