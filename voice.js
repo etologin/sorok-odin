@@ -10,16 +10,24 @@ const RoomVoice = (() => {
       const enabled = wantsMic && !waiting && ownSeat !== forcedSeat;
       microphone?.getAudioTracks().forEach(track => {track.enabled = enabled;});
       for (const [id, link] of calls) {
-        if (link.gain) link.gain.gain.value = !waiting && roster.find(p => p.id === id)?.seat !== forcedSeat ? 1 : 0;
+        if (!link.audio) continue;
+        link.audio.muted = waiting || roster.find(p => p.id === id)?.seat === forcedSeat;
+        playRemote(link.audio);
       }
+    }
+    function playRemote(audio) {
+      if (audio.paused && audio.srcObject) audio.play().catch(() => {});
     }
     function removeCall(id, expected) {
       const link = calls.get(id);
       if (!link || expected && link !== expected) return;
       calls.delete(id);
       clearTimeout(link.deadline);
-      link.source?.disconnect();
-      link.gain?.disconnect();
+      if (link.audio) {
+        link.audio.pause();
+        link.audio.srcObject = null;
+        link.audio.remove();
+      }
       link.call.close();
     }
     function attach(call, answering) {
@@ -35,12 +43,16 @@ const RoomVoice = (() => {
       call.on("stream", stream => {
         if (!context || calls.get(id) !== link || !stream.getAudioTracks().length) return;
         clearTimeout(link.deadline);
-        link.source?.disconnect();
-        link.gain?.disconnect();
-        link.source = context.createMediaStreamSource(stream);
-        link.gain = context.createGain();
+        if (!link.audio) {
+          link.audio = new Audio();
+          link.audio.autoplay = true;
+          link.audio.muted = true;
+          link.audio.setAttribute("playsinline", "");
+          link.audio.hidden = true;
+          document.body.append(link.audio);
+        }
+        if (link.audio.srcObject !== stream) link.audio.srcObject = stream;
         refreshMute();
-        link.source.connect(link.gain).connect(context.destination);
       });
       link.deadline = setTimeout(reconnect, 12000);
       if (answering) call.answer(outgoing.stream);
@@ -75,8 +87,9 @@ const RoomVoice = (() => {
     }
     function resumeAudio() {
       if (context?.state === "suspended" || context?.state === "interrupted") context.resume().catch(() => {});
+      for (const link of calls.values()) if (link.audio) playRemote(link.audio);
     }
-    document.addEventListener("pointerdown", resumeAudio, {passive:true});
+    document.addEventListener("click", resumeAudio);
     document.addEventListener("visibilitychange", () => {if (!document.hidden) resumeAudio();});
 
     function releaseMic() {
