@@ -25,9 +25,9 @@ const RoomAccounts = (() => {
         method:body === undefined ? "GET" : "POST", headers, body:JSON.stringify(body),
         credentials:"omit", cache:"no-store", signal:controller.signal
       });
-      const payload = await response.json();
-      if (response.ok) return payload;
-      const error = new Error(payload.error || "Сервис аккаунтов временно недоступен.");
+      const payload = await response.json().catch(() => null);
+      if (response.ok && payload) return payload;
+      const error = new Error(payload?.error || "Сервис аккаунтов временно недоступен.");
       error.status = response.status;
       throw error;
     } catch (error) {

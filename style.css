@@ -90,6 +90,7 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
 .my-rating { color: var(--gold); }
 .rank-lobby { border-top: 1px solid var(--line); padding-top: 12px; }
 .rank-lobby button:disabled { opacity: .5; }
+.account-verified { color: #a7dfbd; }
 .tables-panel .gamebar { margin: 0; }
 .public-tables li { flex-wrap: wrap; gap: 8px; }
 .public-tables small { display: block; }

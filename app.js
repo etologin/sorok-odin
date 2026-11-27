@@ -31,6 +31,8 @@
   let botsEnabled = true, reseating = false, seatSwap = null, cardPreview = null, effectTimer, seatExpiryTimer;
   let ranked, rankStarting = false, rankStartId, rankStartError = "";
   let ticketRequest, guestTicket, ticketLogin, ticketSent;
+  let ticketAccepted, roomAccountTimer, profileRequest, nextProfileCheck = 0;
+  let nextTicketCheck = 0, refreshTicketAt = 0, accountSeats = [];
   let publicTable, directoryTimer;
   const voice = RoomVoice.create({
     id: () => network?.id,
@@ -65,6 +67,7 @@
   function accountChanged() {
     paintAccount();
     if (mode === "guest") shareTicket();
+    if (mode === "host" && network?.id) broadcast(false);
     if (ranked) {
       state = null;
       connectRanked(ranked.id, ranked.watch, true);
@@ -121,8 +124,10 @@
   on("account", () => {
     openAccount();
     const opened = $("modalBody").firstElementChild;
+    const login = A.profile?.login;
     if (A.signedIn) A.refresh().then(() => {
-      paintAccount();
+      if (login !== A.profile?.login) accountChanged();
+      else paintAccount();
       if (dialog.open && $("modalBody").firstElementChild === opened) openAccount();
     }).catch(() => {});
   });
@@ -136,6 +141,9 @@
     <li>Пара побеждает, когда у одного 41 очко или больше, а у напарника счёт выше нуля. При одновременной победе сравниваются суммы пар. Если равны, играется ещё одна раздача.</li></ol>`));
   function clean() {
     clearInterval(directoryTimer);
+    clearInterval(roomAccountTimer);
+    window.removeEventListener("online", wakeRoomAccount);
+    document.removeEventListener("visibilitychange", wakeRoomAccount);
     closePublicTable();
     clearTimeout(timer?.id);
     clearTimeout(speechTimer);
@@ -157,6 +165,8 @@
     stopRanked();
     rankStarting = false; rankStartId = null; rankStartError = "";
     ticketRequest = guestTicket = ticketLogin = ticketSent = null;
+    ticketAccepted = undefined; accountSeats = [];
+    nextTicketCheck = refreshTicketAt = 0;
   }
   function home(message = "") {
     clean();
@@ -445,6 +455,7 @@
     } else {
       identity.voice = false;
       identity.mic = false;
+      identity.ratingTicket = null;
       identity.avatar = avatarId(profileAvatar);
     }
     const code = room;
@@ -504,6 +515,8 @@
           reseating = message.reseating === true;
           seatSwap = message.seatSwap || null;
           cardPreview = typeof message.cardPreview === "string" ? message.cardPreview : null;
+          ticketAccepted = message.ticketAccepted;
+          accountSeats = Array.isArray(message.accountSeats) ? message.accountSeats : [];
           chat = message.chat;
           networkStatus = ""; waitingForState = false;
           identity.spectator = message.seat === null;
@@ -525,7 +538,7 @@
           }
           updateChat();
           paintWatchers();
-          shareTicket();
+          syncRoomAccount();
           if (isPhotoAvatar(profileAvatar) && network.id && network.id !== photoSentTo
             && network.send({kind:"avatar-photo", image:profileAvatar})) photoSentTo = network.id;
         },
@@ -534,6 +547,12 @@
         },
         status, fail, call:voice.receive
       }, returning);
+      if (A.enabled) {
+        roomAccountTimer = setInterval(wakeRoomAccount, 2500);
+        window.addEventListener("online", wakeRoomAccount);
+        document.addEventListener("visibilitychange", wakeRoomAccount);
+        syncRoomAccount();
+      }
     } catch {
       fail("Не удалось запустить сетевую игру. Открой сайт в браузере.");
     }
@@ -561,29 +580,52 @@
     Promise.resolve(entry.pending).then(() => A.closeTable(entry.room, entry.key)).catch(() => {});
   }
   const validTicket = ticket => typeof ticket === "string" && /^[0-9a-f]{64}$/.test(ticket);
+  function wakeRoomAccount() {
+    if (!document.hidden) syncRoomAccount();
+  }
+  function syncRoomAccount(force = false) {
+    if (force) nextProfileCheck = nextTicketCheck = 0;
+    if (A.signedIn && !A.profile && !profileRequest && Date.now() >= nextProfileCheck) {
+      nextProfileCheck = Date.now() + 4000;
+      profileRequest = A.refresh().then(accountChanged).catch(() => {}).finally(() => {profileRequest = null;});
+    }
+    if (mode === "guest") shareTicket();
+  }
   function shareTicket() {
-    if (!A.enabled || mode !== "guest" || !network?.id) return;
+    if (!A.enabled || mode !== "guest" || !network) return;
     const login = A.profile?.login;
     if (ticketLogin !== login) {
       guestTicket = ticketSent = ticketRequest = null;
+      nextTicketCheck = refreshTicketAt = 0;
       ticketLogin = login;
       if (!login) network.ratingTicket(null);
     }
-    if (!login) return;
+    if (!login || !network.id) return;
     const link = network, currentRoom = room;
-    if (guestTicket) {
-      if (ticketSent !== link.id && link.ratingTicket(guestTicket)) ticketSent = link.id;
+    const now = Date.now();
+    if (guestTicket && now < refreshTicketAt) {
+      if (ticketSent === link.id && (ticketAccepted !== false || now < nextTicketCheck)) return;
+      nextTicketCheck = now + 3000;
+      if (link.ratingTicket(guestTicket)) ticketSent = link.id;
       return;
     }
-    if (ticketRequest) return;
+    if (ticketRequest || now < nextTicketCheck) return;
     const pending = A.ticket(currentRoom);
     ticketRequest = pending;
     pending.then(ticket => {
       if (ticketRequest !== pending || network !== link || A.profile?.login !== login) return;
+      if (!validTicket(ticket)) throw new Error("Invalid room ticket");
       ticketRequest = null;
+      ticketSent = null;
       guestTicket = ticket;
+      refreshTicketAt = Date.now() + 30 * 60 * 1000;
       shareTicket();
-    }).catch(() => {if (ticketRequest === pending) ticketRequest = null;});
+    }).catch(error => {
+      if (ticketRequest !== pending) return;
+      ticketRequest = null;
+      nextTicketCheck = Date.now() + (error.status === 429 ? 60000 : 3000);
+      if (error.status === 401) A.refresh().then(accountChanged).catch(() => {});
+    });
   }
   function checkRankSeat(member, token) {
     if (!ranked || !validTicket(member.ticket) || member.seat !== null || member.watchOnly) return;
@@ -602,17 +644,34 @@
     }
     return tickets;
   }
+  function checkedAccounts() {
+    if (mode !== "host") return accountSeats;
+    const tickets = rankTickets();
+    return seats.map(i => i === hostSeat ? Boolean(A.profile) : Boolean(tickets[i]));
+  }
   function paintRankLobby() {
     const panel = $("rankLobby");
     if (!panel) return;
-    const tickets = mode === "host" ? rankTickets() : [];
+    const checked = checkedAccounts();
     const full = players.every(Boolean);
-    const ready = A.profile && seats.every(i => i === hostSeat || tickets[i]);
-    const status = full && (mode === "host" ? ready : A.profile)
-      ? "Стол из четырёх игроков играет на рейтинг."
-      : "Когда за столом четверо, каждый должен войти в аккаунт для рейтинговой партии.";
-    panel.innerHTML = `<p class="muted">${status}</p>
+    const ready = seats.every(i => checked[i]);
+    const missing = seats.filter(i => players[i] && !checked[i]).map(i => players[i]);
+    const status = full && ready ? "Все четыре аккаунта подтверждены."
+      : full ? `Ждём входа или проверки аккаунтов: ${missing.join(", ")}.`
+      : "Для рейтинговой партии нужны четыре разных аккаунта.";
+    const needsAccount = seat !== null && !checked[seat] && !A.signedIn;
+    const needsCheck = seat !== null && !checked[seat] && A.signedIn;
+    panel.innerHTML = `<p class="muted" role="status">${esc(status)}</p>
+      ${needsAccount ? button("rankSignIn", "Войти в аккаунт", "quiet") : ""}
+      ${needsCheck ? button("rankRetry", "Проверить мой аккаунт", "quiet") : ""}
       ${rankStartError ? `<p class="notice" role="status">${esc(rankStartError)}</p>` : ""}`;
+    on("rankSignIn", () => openAccount());
+    on("rankRetry", () => syncRoomAccount(true));
+    for (const badge of screen.querySelectorAll("[data-rank-seat]")) {
+      const verified = checked[Number(badge.dataset.rankSeat)];
+      badge.textContent = verified ? "Аккаунт подтверждён" : "Ждём аккаунт";
+      badge.classList.toggle("account-verified", Boolean(verified));
+    }
     if ($("start")) {
       $("start").disabled = rankStarting || (full ? !ready : !botsEnabled);
       $("start").textContent = rankStarting ? "Запускаем…" : full ? "Начать рейтинговую партию" : "Начать партию";
@@ -631,21 +690,30 @@
     rankStarting = true;
     rankStartError = "";
     paintRankLobby();
+    const request = {id:plan.id, room, hostSeat:plan.order.indexOf(hostSeat), tickets:plan.order.map(i => tickets[i])};
     try {
-      const {id} = await A.createMatch({id:plan.id, room, hostSeat:plan.order.indexOf(hostSeat), tickets:plan.order.map(i => tickets[i])});
+      let result;
+      try {result = await A.createMatch(request);}
+      catch (error) {
+        if (error.status && error.status < 500) throw error;
+        await new Promise(resolve => setTimeout(resolve, 650));
+        if (network !== link || mode !== "host") return;
+        result = await A.createMatch(request);
+      }
       if (network !== link || mode !== "host") return;
       applySeatOrder(plan.order);
       rankStarting = false;
       rankStartId = null;
       reseating = false;
       seatSwap = null;
-      connectRanked(id, false);
+      connectRanked(result.id, false);
       gameChanged();
     } catch (error) {
       if (network !== link || mode !== "host") return;
       rankStarting = false;
       rankStartError = error.message;
       paintRankLobby();
+      if (error.status === 401) A.refresh().then(accountChanged).catch(() => {});
     }
   }
   function stopRanked() {
@@ -755,6 +823,7 @@
   function assignSeat(member, token, target) {
     member.seat = target;
     if (member.seat === null) return;
+    rankStartError = "";
     seatTokens[member.seat] = token;
     players[member.seat] = member.name;
     seatNames[member.seat] = member.name;
@@ -826,6 +895,7 @@
       connections.delete(token);
       const {seat} = member;
       if (seat !== null) {
+        rankStartError = "";
         players[seat] = null;
         awayUntil[seat] = !leaving && game ? Date.now() + 25000 : 0;
         if (seatSwap?.from === seat || seatSwap?.to === seat) seatSwap = null;
@@ -845,9 +915,13 @@
       if (connections.get(token) !== member) return;
       if (message.kind === "leave") disconnect(true);
       else if (message.kind === "rating-ticket") {
-        member.ticket = validTicket(message.ticket) ? message.ticket : null;
-        paintRankLobby();
-        checkRankSeat(member, token);
+        const ticket = validTicket(message.ticket) ? message.ticket : null;
+        if (member.ticket !== ticket) {
+          member.ticket = ticket;
+          if (member.seat !== null) rankStartError = "";
+          checkRankSeat(member, token);
+          broadcast(false);
+        } else sendRoom(member);
       }
       else if (message.kind === "avatar-photo" && isPhotoAvatar(message.image) && member.avatar !== message.image) {
         member.avatar = message.image;
@@ -1071,7 +1145,8 @@
       const desc = !name ? (isBot(i, null) ? "Бот" : "Свободно") : i === seat ? "Ты" : "За столом";
       const choose = seating === "choose" && !waitingForState && canTakeSeat(i, null);
       const swap = seating === "choose" && reseating && !seatSwap && seat !== null && i !== seat && name && !waitingForState;
-      return `<li><div class="member-profile">${avatarForSeat(i)}<div><small>${label}</small><strong>${esc(name || displayName(i))}</strong></div>
+      return `<li><div class="member-profile">${avatarForSeat(i)}<div><small>${label}</small><strong>${esc(name || displayName(i))}</strong>
+        ${A.enabled && name ? `<small data-rank-seat="${i}"></small>` : ""}</div>
         ${name ? `<span data-voice-seat="${i}"></span>` : ""}</div>
         <div class="seat-options"><small>${desc}</small>${choose || swap ? `<button data-seat-choice="${i}" class="quiet">${swap ? "Обмен" : "Выбрать"}</button>` : ""}</div></li>`;
     }).join("");
@@ -1168,7 +1243,8 @@
     });
     member.link.send({kind:"room", seat:member.seat, hostSeat, seating, players:[...players], avatars, revision, chat,
       state:game ? G.view(game, member.seat) : null, voice:voiceRoster, watchers, seatNames, awayUntil,
-      botsEnabled, reseating, seatSwap, cardPreview,
+      botsEnabled, reseating, seatSwap, cardPreview, ticketAccepted:Boolean(member.ticket),
+      accountSeats:game || ranked ? undefined : checkedAccounts(),
       rankedId:ranked?.id, resync:true, ack:Number.isSafeInteger(ack) ? ack : undefined});
   }
   function broadcast(paint = true) {
@@ -1185,7 +1261,7 @@
     if (mode === "solo") saveSession({mode:"solo", game, revision, name:players[0]});
     for (const member of connections.values()) sendRoom(member);
     updateChat();
-    if (!paint) {paintLiveRoom(); return;}
+    if (!paint) {paintLiveRoom(); paintRankLobby(); return;}
     if (ranked) {paintRanked(); return;}
     if (!game) {lobby(); return;}
     state = G.view(game,seat); render();
@@ -1434,5 +1510,5 @@
   } else if (validCode(invitation)) setup();
   else home();
   paintAccount();
-  if (A.enabled && A.signedIn) A.refresh().then(() => {paintAccount(); shareTicket();}).catch(() => {});
+  if (A.enabled) syncRoomAccount();
 })();
