@@ -2,6 +2,8 @@ package io.github.etologin.sorokodin;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -12,6 +14,7 @@ import android.view.Gravity;
 import android.view.WindowInsets;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebChromeClient;
@@ -27,11 +30,13 @@ public final class MainActivity extends Activity {
     private static final String GAME = "https://etologin.github.io/sorok-odin/";
     private static final int FELT = Color.rgb(16, 44, 38);
     private static final int MICROPHONE_REQUEST = 1;
+    private static final int AVATAR_REQUEST = 2;
 
     private FrameLayout root;
     private WebView gameView;
     private LinearLayout offline;
     private PermissionRequest pendingMicrophone;
+    private ValueCallback<Uri[]> pendingAvatar;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -63,6 +68,26 @@ public final class MainActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         gameView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                String currentUrl = view.getUrl();
+                if (currentUrl == null || !isGameAddress(Uri.parse(currentUrl)) || pendingAvatar != null) {
+                    callback.onReceiveValue(null);
+                    return true;
+                }
+
+                pendingAvatar = callback;
+                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                picker.addCategory(Intent.CATEGORY_OPENABLE);
+                picker.setType("image/*");
+                try {
+                    startActivityForResult(picker, AVATAR_REQUEST);
+                } catch (ActivityNotFoundException error) {
+                    completeAvatar(null);
+                }
+                return true;
+            }
+
             @Override
             public void onPermissionRequest(PermissionRequest request) {
                 String[] resources = request.getResources();
@@ -98,6 +123,7 @@ public final class MainActivity extends Activity {
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 pendingMicrophone = null;
+                pendingAvatar = null;
                 if (offline != null) {
                     root.removeView(offline);
                     offline = null;
@@ -120,6 +146,21 @@ public final class MainActivity extends Activity {
     private static boolean isGameOrigin(Uri address) {
         return "https".equals(address.getScheme()) && "etologin.github.io".equals(address.getHost())
             && (address.getPort() == -1 || address.getPort() == 443);
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != AVATAR_REQUEST) return;
+        Uri image = result == RESULT_OK && data != null ? data.getData() : null;
+        completeAvatar(image != null && "content".equals(image.getScheme()) ? image : null);
+    }
+
+    private void completeAvatar(Uri image) {
+        if (pendingAvatar == null) return;
+        ValueCallback<Uri[]> callback = pendingAvatar;
+        pendingAvatar = null;
+        callback.onReceiveValue(image == null ? null : new Uri[] {image});
     }
 
     @Override
@@ -184,6 +225,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (pendingMicrophone != null) pendingMicrophone.deny();
+        completeAvatar(null);
         root.removeView(gameView);
         gameView.destroy();
         super.onDestroy();

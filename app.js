@@ -15,6 +15,9 @@
   };
   const botAvatars = ["panda", "owl", "frog", "octopus"];
   const avatarId = id => typeof id === "string" && Object.hasOwn(avatarIcons, id) ? id : "fox";
+  const photoLengthLimit = 6144;
+  const isPhotoAvatar = value => typeof value === "string" && value.length <= photoLengthLimit
+    && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(value);
   const connections = new Map();
   let mode = "home", network, players, game, state, seat = 0;
   let room = "", nickname = "", revision = 0, timer, networkStatus = "", waitingForState = false;
@@ -27,7 +30,8 @@
   }, paintVoice);
   try {
     nickname = localStorage.getItem("41-name") || "";
-    profileAvatar = avatarId(localStorage.getItem("41-avatar"));
+    const savedAvatar = localStorage.getItem("41-avatar");
+    profileAvatar = isPhotoAvatar(savedAvatar) ? savedAvatar : avatarId(savedAvatar);
   } catch {}
   function showModal(content) {
     $("modalBody").innerHTML = content;
@@ -141,29 +145,92 @@
     try {sessionStorage.removeItem(sessionKey);} catch {}
   }
   function avatarMarkup(id) {
+    if (isPhotoAvatar(id)) return `<img class="avatar avatar-photo" src="${id}" alt="">`;
     const key = avatarId(id);
     return `<span class="avatar avatar-${key}" aria-hidden="true">${avatarIcons[key][0]}</span>`;
   }
   function avatarForSeat(i) {
     return avatarMarkup(players[i] || state?.pause?.players[i] ? seatAvatars[i] : botAvatars[i]);
   }
+  async function makeAvatarPhoto(file) {
+    if (file.size > 20 * 1024 * 1024) throw new Error("Выбери фото до 20 МБ.");
+    if (file.type === "image/svg+xml") throw new Error("Выбери фотографию в JPG, PNG или другом растровом формате.");
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    try {
+      image.src = url;
+      try {await image.decode();} catch {throw new Error("Не удалось открыть фото. Попробуй JPG или PNG.");}
+      const side = Math.min(image.naturalWidth, image.naturalHeight);
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 72;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#173c31";
+      context.fillRect(0, 0, 72, 72);
+      context.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, 72, 72);
+      for (const quality of [.80, .64, .45]) {
+        const photo = canvas.toDataURL("image/jpeg", quality);
+        if (isPhotoAvatar(photo)) return photo;
+      }
+      throw new Error("Не удалось подготовить фото. Попробуй другое изображение.");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  function setupAvatarPicker() {
+    const choices = screen.querySelectorAll("[data-avatar]");
+    const input = $("avatarFile"), preview = $("avatarPreview"), caption = $("avatarCaption"), status = $("avatarStatus");
+    let request = 0;
+    function update() {
+      choices.forEach(item => item.setAttribute("aria-pressed", String(item.dataset.avatar === profileAvatar)));
+      preview.innerHTML = isPhotoAvatar(profileAvatar) ? avatarMarkup(profileAvatar) : '<span class="avatar photo-placeholder" aria-hidden="true">+</span>';
+      caption.textContent = isPhotoAvatar(profileAvatar) ? "Сменить фото" : "Загрузить своё фото";
+    }
+    function select(value) {
+      profileAvatar = value;
+      try {localStorage.setItem("41-avatar", value);} catch {}
+      update();
+    }
+    choices.forEach(control => {control.onclick = () => {
+      request++;
+      status.textContent = "";
+      select(control.dataset.avatar);
+    };});
+    input.onchange = async () => {
+      const file = input.files[0];
+      input.value = "";
+      if (!file) return;
+      const selected = ++request;
+      const current = () => $("avatarFile") === input && selected === request;
+      status.textContent = "Подготавливаем фото…";
+      try {
+        const photo = await makeAvatarPhoto(file);
+        if (current()) {
+          select(photo);
+          status.textContent = "Фото выбрано.";
+        }
+      } catch (error) {
+        if (current()) status.textContent = error.message;
+      }
+    };
+    update();
+  }
   function setup(message = "", code = validCode(invitation) ? invitation : "") {
     clean(); mode = "setup";
     screen.innerHTML = `<section class="panel"><h2>С друзьями</h2><label>Твоё имя<input id="name" maxlength="16" autocomplete="nickname" value="${esc(nickname)}" placeholder="Игрок"></label>
       <fieldset class="avatar-picker"><legend>Аватарка</legend>${Object.entries(avatarIcons).map(([id,[,label]]) =>
-        `<button type="button" data-avatar="${id}" aria-label="${label}" aria-pressed="${id === profileAvatar}">${avatarMarkup(id)}</button>`).join("")}</fieldset>
+        `<button type="button" data-avatar="${id}" aria-label="${label}">${avatarMarkup(id)}</button>`).join("")}
+        <div class="avatar-upload">
+          <label class="photo-picker"><input id="avatarFile" type="file" accept="image/*" aria-describedby="avatarStatus">
+            <span id="avatarPreview"></span><span id="avatarCaption"></span></label>
+          <p id="avatarStatus" class="muted" role="status"></p>
+        </div></fieldset>
       ${button("create","Создать комнату")}<div class="divider"></div><label>Код комнаты<input id="code" maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="6 цифр" value="${esc(code)}"></label>
       <div class="actions">${button("join","Войти по коду","secondary")}${button("watch","Смотреть","quiet")}</div>
       <p class="notice" role="status" id="netMsg">${esc(message)}</p></section>`;
     on("create", () => connect(true));
     on("join", () => connect(false));
     on("watch", () => connect(false, true));
-    const avatars = screen.querySelectorAll("[data-avatar]");
-    avatars.forEach(control => {control.onclick = () => {
-      profileAvatar = control.dataset.avatar;
-      try {localStorage.setItem("41-avatar", profileAvatar);} catch {}
-      avatars.forEach(item => item.setAttribute("aria-pressed", String(item === control)));
-    };});
+    setupAvatarPicker();
     $("code").onkeydown = e => {if (e.key === "Enter") connect(false);};
   }
   function connect(host, spectator = false) {
@@ -174,7 +241,7 @@
     const previous = readSession();
     const returning = !host && previous?.mode === "guest" && previous.room === code;
     room = host ? String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000) : code;
-    const identity = host ? null : {name:nickname, token:returning ? previous.identity.token : crypto.randomUUID(), spectator, avatar:profileAvatar};
+    const identity = host ? null : {name:nickname, token:returning ? previous.identity.token : crypto.randomUUID(), spectator, avatar:avatarId(profileAvatar)};
     startNetwork(host, identity, returning);
   }
   function startNetwork(host, identity, returning = false) {
@@ -184,8 +251,13 @@
       seat = hostSeat;
       players[hostSeat] = nickname || "Игрок";
       seatAvatars[hostSeat] = profileAvatar;
-    } else identity.voice = false;
+    } else {
+      identity.voice = false;
+      identity.avatar = avatarId(profileAvatar);
+    }
     const code = room;
+    const roomPhotos = [];
+    let photoSentTo = null;
     const fail = (message, closed = false) => {
       if (closed) forgetSession();
       setup(message, code);
@@ -204,7 +276,7 @@
         ready() {networkStatus = ""; broadcast();}, accept, status, fail, call:voice.receive
       }, returning) : RoomNetwork.guest(code, identity, {
         update(message) {
-          const avatars = message.avatars || [];
+          const avatars = (message.avatars || []).map((avatar, i) => avatar === "photo" ? roomPhotos[i] : avatar);
           const repaint = waitingForState || revision !== message.revision || seat !== message.seat
             || seating !== message.seating || hostSeat !== message.hostSeat
             || seats.some(i => seatAvatars[i] !== avatars[i])
@@ -226,7 +298,13 @@
           else if (state) {updateSpeech(); refreshVoice();}
           else lobby();
           updateChat();
-        }, status, fail, call:voice.receive
+          if (isPhotoAvatar(profileAvatar) && network.id && network.id !== photoSentTo
+            && network.send({kind:"avatar-photo", image:profileAvatar})) photoSentTo = network.id;
+        },
+        photo(index, image) {
+          if (seats.includes(index) && isPhotoAvatar(image)) roomPhotos[index] = image;
+        },
+        status, fail, call:voice.receive
       }, returning);
     } catch {
       fail("Не удалось запустить сетевую игру. Открой сайт в браузере.");
@@ -305,6 +383,13 @@
     member.link = RoomNetwork.watch(connection, message => {
       if (connections.get(token) !== member) return;
       if (message.kind === "leave") disconnect(true);
+      else if (message.kind === "avatar-photo" && isPhotoAvatar(message.image) && member.avatar !== message.image) {
+        member.avatar = message.image;
+        if (member.seat !== null) {
+          seatAvatars[member.seat] = member.avatar;
+          broadcast();
+        }
+      }
       else if (message.kind === "voice" && member.seat !== null && typeof message.joined === "boolean") {
         member.voice = message.joined;
         broadcast(false);
@@ -521,7 +606,18 @@
     else setPaused(seat, paused);
   }
   function sendRoom(member, ack) {
-    member.link.send({kind:"room", seat:member.seat, hostSeat, seating, players:[...players], avatars:seatAvatars, revision, chat,
+    member.sentPhotos ??= [];
+    const avatars = seatAvatars.map((avatar, i) => {
+      if (!isPhotoAvatar(avatar)) {
+        member.sentPhotos[i] = null;
+        return avatar;
+      }
+      if (member.sentPhotos[i] !== avatar && member.link.send({kind:"avatar-photo", seat:i, image:avatar})) {
+        member.sentPhotos[i] = avatar;
+      }
+      return "photo";
+    });
+    member.link.send({kind:"room", seat:member.seat, hostSeat, seating, players:[...players], avatars, revision, chat,
       state:game ? G.view(game, member.seat) : null, voice:member.seat === null ? [] : voiceRoster,
       resync:true, ack:Number.isSafeInteger(ack) ? ack : undefined});
   }

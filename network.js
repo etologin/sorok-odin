@@ -182,6 +182,8 @@ const RoomNetwork = (() => {
           link = watch(conn, message => {
             if (message.kind === "reject" || message.kind === "closed") {
               events.fail(message.reason, message.kind === "closed");
+            } else if (message.kind === "avatar-photo") {
+              events.photo(message.seat, message.image);
             } else if (message.kind === "room") {
               clearTimeout(deadline);
               resync = message.resync === true;
