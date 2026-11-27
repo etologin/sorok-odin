@@ -39,7 +39,7 @@
   function home(message = "") {
     clean();
     screen.innerHTML = `<section class="home"><div class="homecopy">
-      <div class="motif" aria-hidden="true">♠ ♥ ♣ ♦</div><h1>Сорок <br>один</h1>
+      <div class="motif" aria-hidden="true">${G.suits.map(s => G.symbols[s]).join(" ")}</div><h1>Сорок <br>один</h1>
       <p>Парная карточная игра до 41 очка. Собери друзей за одним столом.</p>
       <div class="actions">${button("friends","Играть с друзьями")}${button("practice","Сыграть с ботами","secondary")}</div>
       </div><div class="art" aria-hidden="true"><div class="orbit"></div>${card("s13","hero-card back")}${card("h14","hero-card front")}</div></section>`;
@@ -53,14 +53,12 @@
     showModal(`<h2>Выйти из игры?</h2><p>${mode === "host" ? "Комната закроется для всех игроков." : "Текущая партия на этом устройстве завершится."}</p><br>${button("exitGame","Выйти","secondary")}`);
     on("exitGame", () => {
       dialog.close();
+      const exit = () => {forgetSession(); home();};
       if (mode === "host") {
-        forgetSession();
         for (const member of connections.values()) member.link.send({kind:"closed", reason:"Ведущий закрыл комнату."});
-        setTimeout(home, 250);
-      } else {
-        if (mode === "guest") forgetSession();
-        home();
-      }
+        setTimeout(exit, 250);
+      } else if (mode === "guest" && network?.send({kind:"leave"})) setTimeout(exit, 250);
+      else exit();
     });
   }
   on("brand", e => {e.preventDefault(); leave();});
@@ -184,15 +182,19 @@
   }
   function findSeat(token) {
     return guestSeats.find(i => seatTokens[i] === token && players[i] === null)
-      ?? guestSeats.find(i => players[i] === null && !seatTokens[i])
-      ?? guestSeats.find(i => players[i] === null)
+      ?? guestSeats.find(i => vacantSeat(i, game) && !seatTokens[i])
+      ?? guestSeats.find(i => vacantSeat(i, game))
       ?? null;
+  }
+  function vacantSeat(i, table) {
+    return players[i] === null && !table?.pause?.players[i];
   }
   function claim(member, token) {
     member.seat = findSeat(token);
     if (member.seat === null) return;
     seatTokens[member.seat] = token;
     players[member.seat] = member.name;
+    if (game?.pause) game.pause.players[member.seat] = member.name;
   }
   function accept(connection) {
     const token = connection.metadata?.token;
@@ -208,22 +210,34 @@
     const member = {name:typeof name === "string" && name.trim().slice(0, 16) || "Игрок", seat:previous?.seat ?? null, lastChat:previous?.lastChat || 0};
     if (member.seat !== null) players[member.seat] = member.name;
     else if (!connection.metadata?.spectator) claim(member, token);
+    function disconnect(leaving = false) {
+      if (connections.get(token) !== member) return;
+      connections.delete(token);
+      const {seat} = member;
+      if (seat !== null) {
+        players[seat] = null;
+        if (leaving) {
+          seatTokens[seat] = null;
+          if (game?.pause) game.pause.players[seat] = null;
+        }
+      }
+      if (leaving) member.link.stop();
+      broadcast();
+    }
     member.link = RoomNetwork.watch(connection, message => {
       if (connections.get(token) !== member) return;
-      if (message.kind === "chat" && Date.now() - member.lastChat >= 1000 && addChat(member.name, message.text)) {
+      if (message.kind === "leave") disconnect(true);
+      else if (message.kind === "chat" && Date.now() - member.lastChat >= 1000 && addChat(member.name, message.text)) {
         member.lastChat = Date.now();
       } else if (message.kind === "take-seat" && member.seat === null) {
         claim(member, token);
         broadcast();
+      } else if (message.kind === "pause-game" && member.seat !== null && typeof message.paused === "boolean") {
+        setPaused(member.seat, message.paused);
       } else if (message.kind === "action" && member.seat !== null && game && message.revision === revision) {
         applyAction(member.seat, message.action);
       }
-    }, () => {
-      if (connections.get(token) !== member) return;
-      connections.delete(token);
-      if (member.seat !== null) players[member.seat] = null;
-      broadcast();
-    });
+    }, disconnect);
     connections.set(token, member);
     broadcast();
   }
@@ -281,7 +295,7 @@
     return button("chat", "Чат", "quiet") + button("invite", "Пригласить", "quiet");
   }
   function takeSeatButton() {
-    return seat === null && guestSeats.some(i => players[i] === null)
+    return seat === null && guestSeats.some(i => vacantSeat(i, state))
       ? button("takeSeat", "Занять место") : "";
   }
   function wireRoomButtons() {
@@ -289,7 +303,7 @@
     on("invite", invite);
     on("takeSeat", () => {if (!waitingForState) network.send({kind:"take-seat"});});
   }
-  function displayName(i) {return players[i] || bots[i];}
+  function displayName(i) {return players[i] || state?.pause?.players[i] || bots[i];}
   function lobby() {
     screen.innerHTML = `<section class="panel"><h2>Комната</h2><div><p class="muted">Код для друзей</p><span id="roomcode" class="roomcode">${room}</span></div>
       <ul class="members">${players.map((name, i) => `<li><strong>${esc(name || bots[i])}</strong><small>${!name ? "Бот" : i === seat ? "Ты" : "За столом"}</small></li>`).join("")}</ul>
@@ -309,8 +323,23 @@
     if (action.type === "trump") game.trumpBy = displayName(player);
     gameChanged();
   }
+  function mayResume(player, pause) {
+    return player === 0 || player === pause.seat;
+  }
+  function setPaused(player, paused) {
+    if (!game || !players[player] || Boolean(game.pause) === paused) return;
+    if (!paused && !mayResume(player, game.pause)) return;
+    game.pause = paused ? {seat:player, name:players[player], players:[...players]} : null;
+    gameChanged();
+  }
+  function requestPause(paused) {
+    if (waitingForState || seat === null) return;
+    if (mode === "guest") network.send({kind:"pause-game", paused});
+    else setPaused(seat, paused);
+  }
   function broadcast() {
     if (mode === "host") saveSession({mode:"host", room, game, seatTokens, revision, chat, name:players[0]});
+    if (mode === "solo") saveSession({mode:"solo", game, revision, name:players[0]});
     for (const member of connections.values()) {
       member.link.send({kind:"room", seat:member.seat, players:[...players], revision, chat,
         state:game ? G.view(game,member.seat) : null});
@@ -321,6 +350,11 @@
     scheduleTurn();
   }
   function scheduleTurn() {
+    if (game.pause) {
+      clearTimeout(timer?.id);
+      timer = null;
+      return;
+    }
     const scheduled = game;
     const scheduledRevision = revision;
     if (timer?.game === scheduled && timer.revision === revision && timer.bot === (players[game.turn] === null)) return;
@@ -338,6 +372,7 @@
     timer = {id, game:scheduled, revision:scheduledRevision, bot};
   }
   function action(type,value) {
+    if (state?.pause) return;
     if (mode === "guest") {
       if (!waitingForState && seat !== null) network.send({kind:"action", revision, action:{type,value}});
       return;
@@ -350,6 +385,12 @@
   }
   function controls() {
     const g = state, mine = g.turn === seat && !waitingForState;
+    if (g.pause) {
+      const canResume = !waitingForState && mayResume(seat, g.pause);
+      const details = canResume ? "Карты и ход сохранены. Можно свернуть вкладку." : `Паузу включил игрок ${esc(g.pause.name)}.`;
+      return `<div><h3 role="status">Перекур</h3><p>${details}</p></div>
+        <div class="choices">${canResume ? button("resumeGame", "Продолжить") : ""}${waitingForState ? "" : takeSeatButton()}</div>`;
+    }
     let title, detail = "", choices = "";
     if (g.phase === "trump") {
       title = mine ? "Выбери козырь" : `${displayName(g.turn)} выбирает козырь`;
@@ -371,17 +412,31 @@
   }
   function render() {
     const g = state, relative = i => (i - (seat ?? 0) + 4) % 4;
-    const playable = g.phase === "play" && g.turn === seat && !waitingForState;
+    const playable = !g.pause && g.phase === "play" && g.turn === seat && !waitingForState;
     const legal = G.legal(g.hand,g.trick);
     const trump = g.trump ? `${G.symbols[g.trump]} ${G.suitNames[g.trump]} · ${esc(g.trumpBy || displayName((g.dealer + 1) % 4))}` : "не выбран";
     const hand = seat === null ? "" : renderHand(g.hand, playable, legal);
-    screen.innerHTML = `<section><div class="gamebar"><div><h2>Раздача ${g.number}</h2><small>${room ? "Комната " + room : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div><div class="actions">${roomButtons()}${button("score","Счёт","quiet")}</div></div>
+    const pauseButton = seat !== null && "pause" in g && !g.pause && !waitingForState
+      ? button("pauseGame", "Перекур", "quiet") : "";
+    screen.innerHTML = `<section><div class="gamebar"><div><h2>Раздача ${g.number}</h2><small>${room ? "Комната " + room : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div><div class="actions">${roomButtons()}${button("score","Счёт","quiet")}${pauseButton}</div></div>
       ${statusMarkup()}<div class="trump">Козырь <strong>${trump}</strong></div>
-      <div class="felt">${players.map((_,i) => `<div class="seat s${relative(i)} ${i === g.turn ? "active" : ""}"><span class="stack" aria-hidden="true">▧▧▧</span><strong>${esc(i === seat ? "Ты" : displayName(i))}</strong><small>${seat === null ? (players[i] === null ? "Бот" : "Игрок") : i === seat ? "Твоя рука" : (relative(i) === 2 ? "Напарник" : "Соперник") + (players[i] === null ? " · бот" : "")}</small><small>Заявка ${g.bids[i] ?? "—"} · Взято ${g.tricks[i]}</small></div>`).join("")}
+      <div class="felt">${players.map((_,i) => {
+        const bot = vacantSeat(i, g);
+        const away = players[i] === null && !bot;
+        const role = seat === null ? (bot ? "Бот" : "Игрок") : i === seat ? "Твоя рука"
+          : (relative(i) === 2 ? "Напарник" : "Соперник") + (bot ? " · бот" : "");
+        return `<div class="seat s${relative(i)} ${i === g.turn && !g.pause ? "active" : ""}"><span class="stack" aria-hidden="true">▧▧▧</span><strong>${esc(i === seat ? "Ты" : displayName(i))}</strong><small>${role}${away ? " · отошёл" : ""}</small><small>Заявка ${g.bids[i] ?? "—"} · Взято ${g.tricks[i]}</small></div>`;
+      }).join("")}
       <div class="middle">${g.trick.map(p => card(p.card,`trickcard t${relative(p.seat)}`)).join("")}</div></div>
-      <div class="controls">${controls()}</div>${["result","over"].includes(g.phase) ? scoreTable() : ""}${hand}</section>`;
+      <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>${["result","over"].includes(g.phase) ? scoreTable() : ""}${hand}</section>`;
     on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}`));
-    on("advance", () => {game = G.deal(game.phase === "over" ? null : game); gameChanged();});
+    on("pauseGame", () => requestPause(true));
+    on("resumeGame", () => requestPause(false));
+    on("advance", () => {
+      if (game.pause) return;
+      game = G.deal(game.phase === "over" ? null : game);
+      gameChanged();
+    });
     wireRoomButtons();
     screen.querySelectorAll("[data-suit]").forEach(b => b.onclick = () => action("trump",b.dataset.suit));
     screen.querySelectorAll("[data-bid]").forEach(b => b.onclick = () => action("bid", Number(b.dataset.bid)));
@@ -394,7 +449,13 @@
     });
   }
   const previous = readSession();
-  if (previous && validCode(previous.room) && (!validCode(invitation) || previous.room === invitation)) {
+  if (previous?.mode === "solo" && previous.game && !validCode(invitation)) {
+    mode = "solo";
+    game = previous.game;
+    players = [previous.name, null, null, null];
+    revision = previous.revision;
+    broadcast();
+  } else if (previous && validCode(previous.room) && (!validCode(invitation) || previous.room === invitation)) {
     room = previous.room;
     if (previous.mode === "host") {
       game = previous.game;

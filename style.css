@@ -21,6 +21,9 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
 @media(prefers-reduced-motion:no-preference){.playing,.chip,button{transition:transform .15s,background .15s}}
 .trump{margin:0 0 9px;color:var(--soft);font-size:15px}
 .trump strong{color:var(--gold);overflow-wrap:anywhere}
+#pauseGame { color: var(--gold); border-color: #e5ba7366; }
+.controls.paused { border-color: #e5ba7377; background: #294339; }
+.controls.paused h3 { color: var(--gold); }
 .chat-feed{list-style:none;padding:0 10px 0 0;margin:0 0 14px;min-height:110px;max-height:42svh;overflow:auto;overscroll-behavior:contain}
 .chat-feed li{overflow-wrap:anywhere;border-bottom:1px solid var(--line);padding:7px 0}
 .chat-feed strong,#inviteLink{color:var(--gold)}
