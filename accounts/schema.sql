@@ -1,0 +1,65 @@
+CREATE TABLE IF NOT EXISTS accounts (
+  id TEXT PRIMARY KEY,
+  login TEXT NOT NULL,
+  login_key TEXT NOT NULL UNIQUE,
+  salt TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  rating INTEGER NOT NULL DEFAULT 1000,
+  wins INTEGER NOT NULL DEFAULT 0,
+  losses INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS account_ranking ON accounts (rating DESC, wins DESC, login_key);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS session_expiry ON sessions (expires_at);
+
+CREATE TABLE IF NOT EXISTS room_tickets (
+  token_hash TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  room TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ticket_expiry ON room_tickets (expires_at);
+
+CREATE TABLE IF NOT EXISTS ranked_matches (
+  id TEXT PRIMARY KEY,
+  room TEXT NOT NULL,
+  host_seat INTEGER NOT NULL,
+  roster TEXT NOT NULL,
+  names TEXT NOT NULL,
+  game TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  collect_at INTEGER NOT NULL DEFAULT 0,
+  winner INTEGER CHECK (winner IN (0, 1))
+);
+
+CREATE TRIGGER IF NOT EXISTS apply_ranked_result
+AFTER UPDATE OF winner ON ranked_matches
+WHEN OLD.winner IS NULL AND NEW.winner IS NOT NULL
+BEGIN
+  UPDATE accounts
+  SET rating = rating + 25, wins = wins + 1
+  WHERE id IN (SELECT value FROM json_each(NEW.roster) WHERE CAST(key AS INTEGER) % 2 = NEW.winner);
+
+  UPDATE accounts
+  SET rating = max(0, rating - 25), losses = losses + 1
+  WHERE id IN (SELECT value FROM json_each(NEW.roster) WHERE CAST(key AS INTEGER) % 2 <> NEW.winner);
+END;
+
+CREATE TABLE IF NOT EXISTS public_tables (
+  room TEXT PRIMARY KEY,
+  owner_hash TEXT NOT NULL,
+  host TEXT NOT NULL,
+  seated INTEGER NOT NULL,
+  phase TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS active_tables ON public_tables (updated_at DESC);

@@ -1,0 +1,21 @@
+name = "sorok-odin-accounts"
+main = "worker.mjs"
+compatibility_date = "2026-11-27"
+
+[vars]
+GAME_ORIGIN = "https://etologin.github.io"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sorok-odin-accounts"
+database_id = "a3ff1521-7c71-4755-a648-2ade69e3aeca"
+
+[[ratelimits]]
+name = "AUTH_LIMIT"
+namespace_id = "4102"
+simple = { limit = 12, period = 60 }
+
+[[ratelimits]]
+name = "ROOM_LIMIT"
+namespace_id = "4103"
+simple = { limit = 20, period = 60 }

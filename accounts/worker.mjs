@@ -1,0 +1,294 @@
+import Game from "../game.js";
+
+const encoder = new TextEncoder();
+const loginPattern = /^[a-zа-яё0-9_-]{3,16}$/iu;
+const roomPattern = /^\d{6}$/;
+const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const tokenPattern = /^[0-9a-f]{64}$/;
+const day = 24 * 60 * 60 * 1000;
+const trickDelay = 1300;
+const tableTtl = 3 * 60 * 1000;
+
+class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function hex(bytes) {
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function unhex(value) {
+  return Uint8Array.from(value.match(/../g), part => parseInt(part, 16));
+}
+
+function randomHex(length) {
+  return hex(crypto.getRandomValues(new Uint8Array(length)));
+}
+
+async function tokenHash(token) {
+  return hex(await crypto.subtle.digest("SHA-256", encoder.encode(token)));
+}
+
+async function passwordHash(password, salt) {
+  const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
+  return crypto.subtle.deriveBits({name:"PBKDF2", hash:"SHA-256", salt:unhex(salt), iterations:100000}, key, 256);
+}
+
+async function jsonBody(request) {
+  const body = await request.text();
+  if (body.length > 4096) throw new ApiError(413, "Слишком большой запрос.");
+  try {
+    const value = JSON.parse(body);
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  } catch {}
+  throw new ApiError(400, "Проверь данные запроса.");
+}
+
+async function rateLimit(binding, key) {
+  if (!(await binding.limit({key})).success) throw new ApiError(429, "Слишком много попыток. Подожди минуту.");
+}
+
+async function credentials(request, db, env, register) {
+  await rateLimit(env.AUTH_LIMIT, "ip:" + (request.headers.get("CF-Connecting-IP") || "unknown"));
+  const body = await jsonBody(request);
+  const login = typeof body.login === "string" ? body.login.trim().normalize("NFC") : "";
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!loginPattern.test(login)) throw new ApiError(400, "Логин от 3 до 16 символов: буквы, цифры, дефис или подчёркивание.");
+  if (password.length < 6 || password.length > 128) throw new ApiError(400, "Пароль должен быть от 6 до 128 символов.");
+  const loginKey = login.toLowerCase();
+  await rateLimit(env.AUTH_LIMIT, "login:" + loginKey);
+  let id;
+  if (register) {
+    id = crypto.randomUUID();
+    const salt = randomHex(16);
+    const hash = hex(await passwordHash(password, salt));
+    const inserted = await db.prepare(`INSERT INTO accounts (id, login, login_key, salt, password_hash)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(login_key) DO NOTHING`).bind(id, login, loginKey, salt, hash).run();
+    if (!inserted.meta.changes) throw new ApiError(409, "Этот логин уже занят.");
+  } else {
+    const account = await db.prepare("SELECT id, salt, password_hash FROM accounts WHERE login_key = ?").bind(loginKey).first();
+    const hash = await passwordHash(password, account?.salt ?? "00000000000000000000000000000000");
+    const matches = crypto.subtle.timingSafeEqual(hash, unhex(account?.password_hash ?? "0".repeat(64)));
+    if (!matches || !account) throw new ApiError(401, "Неверный логин или пароль.");
+    id = account.id;
+  }
+  const token = randomHex(32);
+  const now = Date.now();
+  await db.batch([
+    db.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
+    db.prepare("INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, ?, ?)").bind(await tokenHash(token), id, now + 30 * day)
+  ]);
+  return {token, profile:await profile(db, id)};
+}
+
+async function authorize(request, db, required = true) {
+  const header = request.headers.get("Authorization");
+  if (!header && !required) return null;
+  const token = header?.startsWith("Bearer ") ? header.slice(7) : "";
+  if (!tokenPattern.test(token)) throw new ApiError(401, "Войди в аккаунт.");
+  const hash = await tokenHash(token);
+  const session = await db.prepare("SELECT account_id FROM sessions WHERE token_hash = ? AND expires_at > ?").bind(hash, Date.now()).first();
+  if (!session) throw new ApiError(401, "Войди в аккаунт снова.");
+  return {id:session.account_id, hash};
+}
+
+function profile(db, id) {
+  return db.prepare(`SELECT login, rating, wins, losses, CASE WHEN me.wins + me.losses > 0 THEN
+    1 + (SELECT count(*) FROM accounts AS other WHERE other.wins + other.losses > 0
+      AND (other.rating > me.rating OR (other.rating = me.rating AND
+        (other.wins > me.wins OR (other.wins = me.wins AND other.login_key < me.login_key)))))
+    END AS place
+    FROM accounts AS me WHERE id = ?`).bind(id).first();
+}
+
+async function ticketFor(db, room, token) {
+  if (typeof token !== "string" || !tokenPattern.test(token)) return null;
+  return db.prepare(`SELECT a.id, a.login FROM room_tickets AS t JOIN accounts AS a ON a.id = t.account_id
+    WHERE t.token_hash = ? AND t.room = ? AND t.expires_at > ?`).bind(await tokenHash(token), room, Date.now()).first();
+}
+
+async function createMatch(db, body, account) {
+  const {room, id, tickets, hostSeat} = body;
+  if (typeof id !== "string" || !idPattern.test(id) || typeof room !== "string" || !roomPattern.test(room)
+      || ![0, 1, 2, 3].includes(hostSeat) || !Array.isArray(tickets) || tickets.length !== 4) {
+    throw new ApiError(400, "Проверь состав рейтинговой партии.");
+  }
+  const existing = await getMatch(db, id);
+  if (existing) {
+    if (existing.room !== room || JSON.parse(existing.roster)[existing.host_seat] !== account.id) throw new ApiError(409, "Партия уже существует.");
+    return {id};
+  }
+  const roster = await Promise.all(tickets.map((ticket, seat) => seat === hostSeat
+    ? db.prepare("SELECT id, login FROM accounts WHERE id = ?").bind(account.id).first()
+    : ticketFor(db, room, ticket)));
+  if (roster.some(player => !player) || new Set(roster.map(player => player.id)).size !== 4) {
+    throw new ApiError(409, "Для рейтинга нужны четыре разных аккаунта. Если кто-то вошёл недавно, пусть переподключится к комнате.");
+  }
+  const newGame = Game.deal(null);
+  await db.prepare(`INSERT INTO ranked_matches (id, room, host_seat, roster, names, game)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`).bind(id, room, hostSeat,
+    JSON.stringify(roster.map(player => player.id)), JSON.stringify(roster.map(player => player.login)), JSON.stringify(newGame)).run();
+  return {id};
+}
+
+function getMatch(db, id) {
+  return db.prepare("SELECT * FROM ranked_matches WHERE id = ?").bind(id).first();
+}
+
+async function matchUpdate(db, match, game) {
+  const collectAt = game.phase === "trick" && !game.pause ? (match.collect_at || Date.now() + trickDelay) : 0;
+  const result = await db.prepare(`UPDATE ranked_matches SET game = ?, collect_at = ?, winner = ?, version = version + 1
+    WHERE id = ? AND version = ?`).bind(JSON.stringify(game), collectAt, game.winningTeam, match.id, match.version).run();
+  return result.meta.changes > 0;
+}
+
+function matchView(match, game, seat, names) {
+  return {seat, version:match.version, hostSeat:match.host_seat, players:names, state:Game.view(game, seat)};
+}
+
+async function readMatch(db, match, account, body) {
+  const names = JSON.parse(match.names);
+  const index = JSON.parse(match.roster).indexOf(account?.id);
+  const seat = index < 0 ? null : index;
+  const game = JSON.parse(match.game);
+  if (body && seat === null) throw new ApiError(403, "Ты смотришь эту партию как зритель.");
+  if (game.phase === "trick" && !game.pause && match.collect_at <= Date.now()) {
+    Game.collect(game, names);
+    if (await matchUpdate(db, match, game)) match.version++;
+    else return latestView(db, match.id, seat, names);
+    return matchView(match, game, seat, names);
+  }
+  if (!body || body.version !== match.version || game.phase === "over") return matchView(match, game, seat, names);
+  let updated = game;
+  if (body.type === "pause") {
+    if (game.pause) return matchView(match, game, seat, names);
+    game.pause = {seat, name:names[seat], players:names};
+  } else if (body.type === "resume") {
+    if (!game.pause || (game.pause.seat !== seat && match.host_seat !== seat)) return matchView(match, game, seat, names);
+    game.pause = null;
+  } else if (body.type === "advance" && !game.pause && ["redeal", "result"].includes(game.phase)) {
+    updated = Game.deal(game);
+  } else {
+    if (!Game.act(game, seat, body)) return matchView(match, game, seat, names);
+    if (body.type === "trump") game.trumpBy = names[seat];
+  }
+  if (await matchUpdate(db, match, updated)) {
+    match.version++;
+    return matchView(match, updated, seat, names);
+  }
+  return latestView(db, match.id, seat, names);
+}
+
+async function latestView(db, id, seat, names) {
+  const latest = await getMatch(db, id);
+  return matchView(latest, JSON.parse(latest.game), seat, names);
+}
+
+async function updateTable(db, env, request, close) {
+  const {room, key, host, seated, phase} = await jsonBody(request);
+  if (typeof room !== "string" || !roomPattern.test(room) || typeof key !== "string" || !tokenPattern.test(key)) {
+    throw new ApiError(400, "Не удалось обновить стол.");
+  }
+  const hash = await tokenHash(key);
+  if (close) {
+    await db.prepare("DELETE FROM public_tables WHERE room = ? AND owner_hash = ?").bind(room, hash).run();
+    return {ok:true};
+  }
+  if (typeof host !== "string" || !host.trim() || host.length > 16 || !Number.isInteger(seated) || seated < 1 || seated > 4
+      || !["lobby", "playing", "ranked"].includes(phase)) throw new ApiError(400, "Проверь данные стола.");
+  const now = Date.now();
+  const previous = await db.prepare("SELECT owner_hash, updated_at FROM public_tables WHERE room = ?").bind(room).first();
+  if (previous?.owner_hash !== hash) {
+    await rateLimit(env.ROOM_LIMIT, "tables:" + (request.headers.get("CF-Connecting-IP") || "unknown"));
+  }
+  const result = await db.prepare(`INSERT INTO public_tables (room, owner_hash, host, seated, phase, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(room) DO UPDATE SET owner_hash = excluded.owner_hash, host = excluded.host, seated = excluded.seated,
+      phase = excluded.phase, updated_at = excluded.updated_at
+    WHERE public_tables.owner_hash = excluded.owner_hash OR public_tables.updated_at <= ?`)
+    .bind(room, hash, host, seated, phase, now, now - tableTtl).run();
+  if (!result.meta.changes) throw new ApiError(409, "Этот стол уже есть в списке.");
+  if (!previous) await db.prepare("DELETE FROM public_tables WHERE updated_at <= ?").bind(now - tableTtl).run();
+  return {ok:true};
+}
+
+async function endpoint(request, env, path) {
+  const db = env.DB;
+  const {method} = request;
+  if (method === "POST" && path === "/register") return credentials(request, db, env, true);
+  if (method === "POST" && path === "/login") return credentials(request, db, env, false);
+  if (method === "GET" && path === "/tables") {
+    const {results} = await db.prepare(`SELECT room, host, seated, phase FROM public_tables WHERE updated_at > ?
+      ORDER BY CASE phase WHEN 'lobby' THEN 0 ELSE 1 END, updated_at DESC LIMIT 50`).bind(Date.now() - tableTtl).all();
+    return {tables:results};
+  }
+  if (method === "POST" && (path === "/tables" || path === "/tables/close")) {
+    return updateTable(db, env, request, path.endsWith("/close"));
+  }
+  if (method === "GET" && path === "/leaders") {
+    const {results} = await db.prepare(`SELECT login, rating, wins, losses FROM accounts
+      WHERE wins + losses > 0 ORDER BY rating DESC, wins DESC, login_key LIMIT 50`).all();
+    return {players:results};
+  }
+  const matchRoute = path.match(/^\/matches\/([0-9a-f-]+)(\/seat)?$/);
+  if (matchRoute && idPattern.test(matchRoute[1]) && ["GET", "POST"].includes(method)) {
+    const [ , id, seatPath] = matchRoute;
+    const account = await authorize(request, db, method !== "GET" || Boolean(seatPath));
+    const match = await getMatch(db, id);
+    if (!match) throw new ApiError(404, "Партия не найдена.");
+    if (!seatPath) return readMatch(db, match, account, method === "POST" ? await jsonBody(request) : null);
+    const roster = JSON.parse(match.roster);
+    if (method !== "POST" || roster[match.host_seat] !== account.id) throw new ApiError(403, "Доступно ведущему.");
+    const {ticket} = await jsonBody(request);
+    const player = await ticketFor(db, match.room, ticket);
+    return {seat:roster.indexOf(player?.id)};
+  }
+  const account = await authorize(request, db);
+  if (method === "GET" && path === "/me") return {profile:await profile(db, account.id)};
+  if (method === "POST" && path === "/logout") {
+    await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(account.hash).run();
+    return {ok:true};
+  }
+  if (method === "POST" && path === "/ticket") {
+    await rateLimit(env.ROOM_LIMIT, "ticket:" + account.id);
+    const {room} = await jsonBody(request);
+    if (typeof room !== "string" || !roomPattern.test(room)) throw new ApiError(400, "Проверь код комнаты.");
+    const ticket = randomHex(32);
+    const now = Date.now();
+    await db.batch([
+      db.prepare("DELETE FROM room_tickets WHERE expires_at <= ?").bind(now),
+      db.prepare("INSERT INTO room_tickets (token_hash, account_id, room, expires_at) VALUES (?, ?, ?, ?)")
+        .bind(await tokenHash(ticket), account.id, room, now + day)
+    ]);
+    return {ticket};
+  }
+  if (method === "POST" && path === "/matches") {
+    await rateLimit(env.ROOM_LIMIT, "match:" + account.id);
+    return createMatch(db, await jsonBody(request), account);
+  }
+  throw new ApiError(404, "Страница не найдена.");
+}
+
+export default {
+  async fetch(request, env) {
+    const origin = request.headers.get("Origin");
+    if (origin !== env.GAME_ORIGIN) return new Response(null, {status:403});
+    const headers = {
+      "Access-Control-Allow-Origin": origin,
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type",
+      "Cache-Control": "no-store",
+      "Vary": "Origin"
+    };
+    if (request.method === "OPTIONS") return new Response(null, {status:204, headers});
+    try {
+      return Response.json(await endpoint(request, env, new URL(request.url).pathname), {headers});
+    } catch (error) {
+      if (error instanceof ApiError) return Response.json({error:error.message}, {status:error.status, headers});
+      console.error("Account service request failed", error.message);
+      return Response.json({error:"Сервис аккаунтов временно недоступен."}, {status:503, headers});
+    }
+  }
+};

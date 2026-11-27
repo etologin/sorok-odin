@@ -266,6 +266,10 @@ const RoomNetwork = (() => {
         identity.voice = joined;
         link?.send({kind:"voice", joined});
       },
+      ratingTicket(ticket) {
+        identity.ratingTicket = ticket;
+        return link?.send({kind:"rating-ticket", ticket});
+      },
       send(message) {
         const tracked = resync && ["action", "sync", "pause-game", "take-seat", "choose-seat"].includes(message.kind);
         if (!tracked) return link?.send(message);
