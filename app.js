@@ -20,6 +20,11 @@
   let room = "", nickname = "", revision = 0, timer, networkStatus = "", waitingForState = false;
   let seatTokens = [], chat = [], selectedCard = null, hostSeat = 0, seating = "random", speechTimer;
   let profileAvatar = "fox", seatAvatars = [];
+  let voiceRoster = [];
+  const voice = RoomVoice.create({
+    id: () => network?.id,
+    call: (id, stream) => network?.call(id, stream)
+  }, paintVoice);
   try {
     nickname = localStorage.getItem("41-name") || "";
     profileAvatar = avatarId(localStorage.getItem("41-avatar"));
@@ -41,6 +46,7 @@
     clearTimeout(timer?.id);
     clearTimeout(speechTimer);
     GameSound.reset();
+    voice.stop();
     timer = null;
     const old = network;
     network = null;
@@ -49,7 +55,7 @@
     old?.stop();
     game = null; state = null; room = ""; mode = "home"; seat = 0; revision = 0;
     seatTokens = []; chat = []; selectedCard = null; networkStatus = ""; waitingForState = false;
-    hostSeat = 0; seating = "random"; seatAvatars = [];
+    hostSeat = 0; seating = "random"; seatAvatars = []; voiceRoster = [];
   }
   function home(message = "") {
     clean();
@@ -178,7 +184,7 @@
       seat = hostSeat;
       players[hostSeat] = nickname || "Игрок";
       seatAvatars[hostSeat] = profileAvatar;
-    }
+    } else identity.voice = false;
     const code = room;
     const fail = (message, closed = false) => {
       if (closed) forgetSession();
@@ -195,7 +201,7 @@
     on("cancel", () => {forgetSession(); setup("", code);});
     try {
       network = host ? RoomNetwork.host(code, {
-        ready() {networkStatus = ""; broadcast();}, accept, status, fail
+        ready() {networkStatus = ""; broadcast();}, accept, status, fail, call:voice.receive
       }, returning) : RoomNetwork.guest(code, identity, {
         update(message) {
           const avatars = message.avatars || [];
@@ -211,15 +217,16 @@
           seatAvatars = avatars;
           revision = message.revision;
           state = message.state;
+          voiceRoster = message.voice || [];
           chat = message.chat;
           networkStatus = ""; waitingForState = false;
           identity.spectator = seat === null;
           saveSession({mode:"guest", room:code, identity});
           if (state && repaint) render();
-          else if (state) updateSpeech();
+          else if (state) {updateSpeech(); refreshVoice();}
           else lobby();
           updateChat();
-        }, status, fail
+        }, status, fail, call:voice.receive
       }, returning);
     } catch {
       fail("Не удалось запустить сетевую игру. Открой сайт в браузере.");
@@ -274,7 +281,7 @@
     previous?.link.stop();
     const name = connection.metadata?.name;
     const member = {name:typeof name === "string" && name.trim().slice(0, 16) || "Игрок", avatar:avatarId(connection.metadata?.avatar),
-      seat:previous?.seat ?? null, lastChat:previous?.lastChat || 0};
+      seat:previous?.seat ?? null, lastChat:previous?.lastChat || 0, peerId:connection.peer, voice:connection.metadata?.voice === true};
     if (member.seat !== null) {
       players[member.seat] = member.name;
       seatAvatars[member.seat] = member.avatar;
@@ -298,6 +305,10 @@
     member.link = RoomNetwork.watch(connection, message => {
       if (connections.get(token) !== member) return;
       if (message.kind === "leave") disconnect(true);
+      else if (message.kind === "voice" && member.seat !== null && typeof message.joined === "boolean") {
+        member.voice = message.joined;
+        broadcast(false);
+      }
       else if (message.kind === "chat" || message.kind === "reaction") {
         if (Date.now() - member.lastChat < 650) return;
         const reaction = message.kind === "reaction";
@@ -399,6 +410,39 @@
     if (!room) return "";
     return button("chat", "Чат", "quiet") + button("invite", "Пригласить", "quiet");
   }
+  function voicePanel() {
+    return room && seat !== null ? '<div id="voiceControls" class="voice-controls"></div>' : "";
+  }
+  function paintVoice() {
+    const panel = $("voiceControls");
+    if (!panel) return;
+    const signature = JSON.stringify([voice.active, voice.microphoneOn, voice.forcedMute, voice.error]);
+    if (panel.dataset.signature === signature) return;
+    panel.dataset.signature = signature;
+    panel.innerHTML = `<button id="voice" class="quiet" aria-label="${voice.active ? "Выйти из голосового чата" : "Голосовой чат"}"
+      aria-pressed="${voice.active}">${voice.active ? "Выйти из голоса" : "Голос"}</button>
+      ${voice.active ? `<button id="microphone" class="quiet" aria-pressed="${voice.microphoneOn}">${voice.microphoneOn ? "Микрофон вкл." : "Микрофон выкл."}</button>` : ""}
+      ${voice.active && voice.forcedMute ? '<p class="voice-status" role="status">Микрофон на паузе до выбора козыря.</p>' : ""}
+      ${voice.error ? `<p class="voice-status notice" role="status">${esc(voice.error)}</p>` : ""}`;
+    on("voice", () => {
+      if (waitingForState && !voice.active) return;
+      const active = voice.active;
+      voice.toggle();
+      if (active === voice.active) return;
+      if (mode === "host") broadcast(false);
+      else if (mode === "guest") network.advertiseVoice(voice.active);
+    });
+    on("microphone", voice.toggleMicrophone);
+  }
+  function refreshVoice() {
+    if (voice.active && seat === null) {
+      voice.stop();
+      network?.advertiseVoice?.(false);
+    }
+    const chooser = state?.phase === "trump" ? state.turn : null;
+    voice.update(voiceRoster, seat, chooser, waitingForState);
+    paintVoice();
+  }
   function takeSeatButton() {
     return seat === null && (state || seating === "random") && seats.some(i => vacantSeat(i, state))
       ? button("takeSeat", "Занять место") : "";
@@ -425,7 +469,7 @@
       <ul class="members">${seatChoices}</ul>
       <p class="muted">${mode === "host" ? "Свободные места займут боты. Друзья смогут присоединиться после начала." : "Ждём, когда ведущий начнёт партию."}</p>
       ${statusMarkup()}${mode === "host" ? button("start","Начать партию") : takeSeatButton()}
-      <div class="actions">${roomButtons()}${button("leave","Выйти из комнаты","quiet")}</div></section>`;
+      <div class="actions">${roomButtons()}${button("leave","Выйти из комнаты","quiet")}</div>${voicePanel()}</section>`;
     on("start", start); on("leave", leave);
     if ($("seating")) $("seating").onchange = event => {seating = event.target.value; broadcast();};
     screen.querySelectorAll("[data-seat-choice]").forEach(control => {
@@ -436,6 +480,7 @@
       };
     });
     wireRoomButtons();
+    refreshVoice();
   }
   function start() {
     if (mode === "guest") return;
@@ -477,14 +522,20 @@
   }
   function sendRoom(member, ack) {
     member.link.send({kind:"room", seat:member.seat, hostSeat, seating, players:[...players], avatars:seatAvatars, revision, chat,
-      state:game ? G.view(game, member.seat) : null, resync:true, ack:Number.isSafeInteger(ack) ? ack : undefined});
+      state:game ? G.view(game, member.seat) : null, voice:member.seat === null ? [] : voiceRoster,
+      resync:true, ack:Number.isSafeInteger(ack) ? ack : undefined});
   }
   function broadcast(paint = true) {
-    if (mode === "host") saveSession({mode:"host", room, game, seatTokens, seatAvatars, revision, chat, hostSeat, seating, name:players[hostSeat]});
+    if (mode === "host") {
+      voiceRoster = [...connections.values()].filter(member => member.voice && member.seat !== null)
+        .map(member => ({id:member.peerId, seat:member.seat}));
+      if (voice.active && network?.id) voiceRoster.push({id:network.id, seat:hostSeat});
+      saveSession({mode:"host", room, game, seatTokens, seatAvatars, revision, chat, hostSeat, seating, name:players[hostSeat]});
+    }
     if (mode === "solo") saveSession({mode:"solo", game, revision, name:players[0]});
     for (const member of connections.values()) sendRoom(member);
     updateChat();
-    if (!paint) {updateSpeech(); return;}
+    if (!paint) {updateSpeech(); refreshVoice(); return;}
     if (!game) {lobby(); return;}
     state = G.view(game,seat); render();
     scheduleTurn();
@@ -597,7 +648,8 @@
       }).join("")}
       <div class="middle">${g.trick.map(p => card(p.card,`trickcard t${relative(p.seat)}`)).join("")}</div>
       <div id="speech" class="speech-layer" aria-hidden="true"></div></div>
-      ${room && seat !== null ? `<div class="quick-reactions" role="group" aria-label="Быстрые эмоции">${reactions.map(text => `<button data-reaction="${text}" class="quiet">${text}</button>`).join("")}</div>` : ""}
+      ${room && seat !== null ? `<div class="game-social"><div class="quick-reactions" role="group" aria-label="Быстрые эмоции">
+        ${reactions.map(text => `<button data-reaction="${text}" class="quiet">${text}</button>`).join("")}</div>${voicePanel()}</div>` : ""}
       <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>${["result","over"].includes(g.phase) ? scoreTable() : ""}${hand}</section>`;
     on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}<div class="score-history">${scoreHistory()}</div>
       ${mode === "guest" && room ? button("syncGame", "Обновить стол", "quiet") : ""}`));
@@ -612,6 +664,7 @@
     });
     wireRoomButtons();
     updateSpeech();
+    refreshVoice();
     screen.querySelectorAll("[data-reaction]").forEach(control => control.onclick = () => sendReaction(control.dataset.reaction));
     screen.querySelectorAll("[data-suit]").forEach(b => b.onclick = () => action("trump",b.dataset.suit));
     screen.querySelectorAll("[data-bid]").forEach(b => b.onclick = () => action("bid", Number(b.dataset.bid)));

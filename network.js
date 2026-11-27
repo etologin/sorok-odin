@@ -60,12 +60,13 @@ const RoomNetwork = (() => {
   }
 
   function host(code, events, returning) {
-    let peer, retry, deadline, opened = false, stopped = false;
+    let peer, peerId, retry, deadline, opened = false, stopped = false;
     const transient = ["network", "server-error", "socket-error", "socket-closed"];
-    function ready() {
+    function ready(id) {
       clearTimeout(deadline);
       clearTimeout(retry);
       opened = true;
+      peerId = id;
       events.ready();
     }
     function signalLost() {
@@ -85,6 +86,7 @@ const RoomNetwork = (() => {
       const current = makePeer(prefix + code);
       peer = current;
       current.on("open", ready);
+      current.on("call", connection => events.call(connection));
       current.on("connection", conn => {
         if (stopped || peer !== current) {conn.close(); return;}
         conn.on("open", () => {
@@ -110,18 +112,22 @@ const RoomNetwork = (() => {
     }
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("online", wake);
-    return {stop() {
-      stopped = true;
-      document.removeEventListener("visibilitychange", wake);
-      window.removeEventListener("online", wake);
-      clearTimeout(retry);
-      clearTimeout(deadline);
-      peer.destroy();
-    }};
+    return {
+      get id() {return peerId;},
+      call: (id, stream) => peer.open ? peer.call(id, stream) : null,
+      stop() {
+        stopped = true;
+        document.removeEventListener("visibilitychange", wake);
+        window.removeEventListener("online", wake);
+        clearTimeout(retry);
+        clearTimeout(deadline);
+        peer.destroy();
+      }
+    };
   }
 
   function guest(code, identity, events, returning) {
-    let peer, link, deadline, retry, failures = 0, stopped = false;
+    let peer, peerId, link, deadline, retry, failures = 0, stopped = false;
     let joined = returning;
     let resync = false, request = 0, pending, requestTimer;
     function wake() {
@@ -139,6 +145,7 @@ const RoomNetwork = (() => {
       pending = null;
       const old = peer;
       peer = null;
+      peerId = null;
       link?.stop();
       link = null;
       old?.destroy();
@@ -154,16 +161,18 @@ const RoomNetwork = (() => {
       if (stopped) return;
       const current = makePeer();
       peer = current;
+      current.on("call", connection => events.call(connection));
       const timedOut = "Стол не ответил. Проверь, что ведущий в комнате, и попробуй другую сеть.";
       deadline = setTimeout(() => failed(current, timedOut), dialTimeout);
       current.on("error", error => {
-        if (link && ["network", "server-error", "socket-error", "socket-closed"].includes(error.type)) return;
+        if (link && ["network", "server-error", "socket-error", "socket-closed", "peer-unavailable", "webrtc"].includes(error.type)) return;
         failed(current, error.type === "peer-unavailable"
           ? "Комната недоступна. Проверь код и попроси ведущего открыть стол."
           : timedOut);
       });
-      current.on("open", () => {
+      current.on("open", id => {
         if (current !== peer) return;
+        peerId = id;
         const conn = current.connect(prefix + code, {reliable: true, serialization: "json", metadata: identity});
         if (!conn) {failed(current, timedOut); return;}
         conn.on("error", () => {if (!link) failed(current, timedOut);});
@@ -192,6 +201,12 @@ const RoomNetwork = (() => {
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("online", wake);
     return {
+      get id() {return peerId;},
+      call: (id, stream) => peer?.open ? peer.call(id, stream) : null,
+      advertiseVoice(joined) {
+        identity.voice = joined;
+        link?.send({kind:"voice", joined});
+      },
       send(message) {
         const tracked = resync && ["action", "sync", "pause-game", "take-seat", "choose-seat"].includes(message.kind);
         if (!tracked) return link?.send(message);

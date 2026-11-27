@@ -1,6 +1,8 @@
 package io.github.etologin.sorokodin;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -8,9 +10,11 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.WindowInsets;
+import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -22,10 +26,12 @@ import android.widget.TextView;
 public final class MainActivity extends Activity {
     private static final String GAME = "https://etologin.github.io/sorok-odin/";
     private static final int FELT = Color.rgb(16, 44, 38);
+    private static final int MICROPHONE_REQUEST = 1;
 
     private FrameLayout root;
     private WebView gameView;
     private LinearLayout offline;
+    private PermissionRequest pendingMicrophone;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -56,6 +62,28 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        gameView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                String[] resources = request.getResources();
+                if (!isGameOrigin(request.getOrigin()) || resources.length != 1
+                        || !PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resources[0]) || pendingMicrophone != null) {
+                    request.deny();
+                    return;
+                }
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    request.grant(resources);
+                } else {
+                    pendingMicrophone = request;
+                    requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, MICROPHONE_REQUEST);
+                }
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingMicrophone == request) pendingMicrophone = null;
+            }
+        });
         gameView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -69,6 +97,7 @@ public final class MainActivity extends Activity {
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                pendingMicrophone = null;
                 if (offline != null) {
                     root.removeView(offline);
                     offline = null;
@@ -85,9 +114,25 @@ public final class MainActivity extends Activity {
 
     private static boolean isGameAddress(Uri address) {
         String path = address.getPath();
+        return isGameOrigin(address) && path != null && (path.equals("/sorok-odin") || path.startsWith("/sorok-odin/"));
+    }
+
+    private static boolean isGameOrigin(Uri address) {
         return "https".equals(address.getScheme()) && "etologin.github.io".equals(address.getHost())
-            && (address.getPort() == -1 || address.getPort() == 443)
-            && path != null && (path.equals("/sorok-odin") || path.startsWith("/sorok-odin/"));
+            && (address.getPort() == -1 || address.getPort() == 443);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code != MICROPHONE_REQUEST || pendingMicrophone == null) return;
+        PermissionRequest request = pendingMicrophone;
+        pendingMicrophone = null;
+        if (results.length == 1 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            request.grant(new String[] {PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+        } else {
+            request.deny();
+        }
     }
 
     private void showOffline() {
@@ -138,6 +183,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (pendingMicrophone != null) pendingMicrophone.deny();
         root.removeView(gameView);
         gameView.destroy();
         super.onDestroy();
