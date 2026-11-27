@@ -11,7 +11,7 @@
   const connections = new Map();
   let mode = "home", network, players, game, state, seat = 0;
   let room = "", nickname = "", revision = 0, timer, networkStatus = "", waitingForState = false;
-  let seatTokens = [], chat = [];
+  let seatTokens = [], chat = [], selectedCard = null;
   try { nickname = localStorage.getItem("41-name") || ""; } catch {}
   function showModal(content) {
     $("modalBody").innerHTML = content;
@@ -34,7 +34,7 @@
     connections.clear();
     old?.stop();
     game = null; state = null; room = ""; mode = "home"; seat = 0; revision = 0;
-    seatTokens = []; chat = []; networkStatus = ""; waitingForState = false;
+    seatTokens = []; chat = []; selectedCard = null; networkStatus = ""; waitingForState = false;
   }
   function home(message = "") {
     clean();
@@ -64,13 +64,49 @@
     });
   }
   on("brand", e => {e.preventDefault(); leave();});
-  function card(c, cls, playable = null) {
+  function card(c, cls, position = null) {
     const s = G.suit(c), f = G.face(c), symbol = G.symbols[s];
     const klass = `playing ${s === "h" || s === "d" ? "red" : ""} ${cls}`;
     const label = `${({J:"Валет",Q:"Дама",K:"Король",A:"Туз"}[f] || f)}, ${G.suitNames[s]}`;
-    const inside = `<span class="corner">${f}<i>${symbol}</i></span><span class="pip">${symbol}</span><span class="corner flip">${f}<i>${symbol}</i></span>`;
-    return playable === null ? `<span class="${klass}" role="img" aria-label="${label}">${inside}</span>` :
-      `<button aria-label="${label}" class="${klass}" data-card="${c}" ${playable ? "" : "disabled"}>${inside}</button>`;
+    const corner = `<span class="card-rank">${f}</span><i>${symbol}</i>`;
+    const inside = `<span class="corner" aria-hidden="true">${corner}</span><span class="pip" aria-hidden="true">${symbol}</span><span class="corner flip" aria-hidden="true">${corner}</span>`;
+    if (!position) return `<span class="${klass}" role="img" aria-label="${label}">${inside}</span>`;
+    const {angle, drop, playable} = position;
+    return `<button type="button" aria-label="${label}" aria-pressed="false" class="${klass}" data-card="${c}"
+      style="--fan-angle:${angle}deg;--fan-drop:${drop}px" ${playable ? "" : "disabled"}>${inside}</button>`;
+  }
+  function renderHand(hand, playable, legal) {
+    if (!hand.length) return "";
+    const gaps = hand.length - 1;
+    const spread = Math.min(gaps * 3, 24);
+    const depth = Math.min(gaps * 2, 16);
+    const cards = hand.map((c, i) => {
+      const offset = gaps ? i * 2 / gaps - 1 : 0;
+      const dim = playable && !legal.includes(c) ? "unplayable" : "";
+      return card(c, dim, {
+        angle: offset * spread / 2,
+        drop: offset ** 2 * depth,
+        playable: playable && legal.includes(c)
+      });
+    });
+    return `<div class="handhead"><h3 id="handLabel">Твои карты</h3>${playable ? button("playCard", "Сыграть") : ""}</div>
+      <div class="hand" role="group" aria-labelledby="handLabel" style="--hand-gaps:${Math.max(gaps, 1)}">${cards.join("")}</div>`;
+  }
+  function selectCard(value) {
+    selectedCard = value;
+    screen.querySelectorAll("[data-card]:enabled").forEach(element => {
+      element.setAttribute("aria-pressed", String(element.dataset.card === value));
+    });
+    const play = $("playCard");
+    if (!play) return;
+    play.disabled = !value;
+    play.textContent = value ? `Сыграть ${G.face(value)}${G.symbols[G.suit(value)]}` : "Сыграть";
+  }
+  function playSelectedCard() {
+    const value = selectedCard;
+    if (!value) return;
+    selectCard(null);
+    action("play", value);
   }
   const sessionKey = "41-room-v2";
   const invitation = new URLSearchParams(location.search).get("room") || "";
@@ -338,8 +374,7 @@
     const playable = g.phase === "play" && g.turn === seat && !waitingForState;
     const legal = G.legal(g.hand,g.trick);
     const trump = g.trump ? `${G.symbols[g.trump]} ${G.suitNames[g.trump]} · ${esc(g.trumpBy || displayName((g.dealer + 1) % 4))}` : "не выбран";
-    const hand = seat === null ? "" : `<div class="handhead"><h3>Твои карты</h3></div>
-      <div class="hand">${g.hand.map(c => card(c, playable && !legal.includes(c) ? "unplayable" : "", playable && legal.includes(c))).join("")}</div>`;
+    const hand = seat === null ? "" : renderHand(g.hand, playable, legal);
     screen.innerHTML = `<section><div class="gamebar"><div><h2>Раздача ${g.number}</h2><small>${room ? "Комната " + room : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div><div class="actions">${roomButtons()}${button("score","Счёт","quiet")}</div></div>
       ${statusMarkup()}<div class="trump">Козырь <strong>${trump}</strong></div>
       <div class="felt">${players.map((_,i) => `<div class="seat s${relative(i)} ${i === g.turn ? "active" : ""}"><span class="stack" aria-hidden="true">▧▧▧</span><strong>${esc(i === seat ? "Ты" : displayName(i))}</strong><small>${seat === null ? (players[i] === null ? "Бот" : "Игрок") : i === seat ? "Твоя рука" : (relative(i) === 2 ? "Напарник" : "Соперник") + (players[i] === null ? " · бот" : "")}</small><small>Заявка ${g.bids[i] ?? "—"} · Взято ${g.tricks[i]}</small></div>`).join("")}
@@ -350,7 +385,13 @@
     wireRoomButtons();
     screen.querySelectorAll("[data-suit]").forEach(b => b.onclick = () => action("trump",b.dataset.suit));
     screen.querySelectorAll("[data-bid]").forEach(b => b.onclick = () => action("bid", Number(b.dataset.bid)));
-    screen.querySelectorAll("[data-card]:enabled").forEach(b => b.onclick = () => action("play",b.dataset.card));
+    selectCard(playable && legal.includes(selectedCard) ? selectedCard : null);
+    on("playCard", playSelectedCard);
+    screen.querySelectorAll("[data-card]:enabled").forEach(b => b.onclick = () => {
+      const value = b.dataset.card;
+      if (value === selectedCard) playSelectedCard();
+      else selectCard(value);
+    });
   }
   const previous = readSession();
   if (previous && validCode(previous.room) && (!validCode(invitation) || previous.room === invitation)) {
