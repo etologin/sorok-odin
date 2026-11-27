@@ -9,18 +9,23 @@ const FortyOne = (() => {
   const compareCards = (a, b) => suits.indexOf(suit(a)) - suits.indexOf(suit(b)) || rank(b) - rank(a);
   const face = card => ({ 11: "J", 12: "Q", 13: "K", 14: "A" }[rank(card)] || String(rank(card)));
   const value = bid => bid * (bid >= 10 ? 3 : bid >= 7 ? 2 : 1);
+  const minBid = score => Math.min(13, Math.max(2, Math.floor(score / 10)));
 
-  function deal(old) {
-    const dealer = old ? next(old.dealer) : 3;
-    const deck = suits.flatMap(s => Array.from({length: 13}, (_, i) => s + (i + 2)));
-    for (let i = deck.length - 1; i > 0; i--) {
+  function shuffle(items) {
+    const shuffled = [...items];
+    for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      [deck[i], deck[j]] = [deck[j], deck[i]];
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
     }
+    return shuffled;
+  }
+  function deal(old) {
+    const dealer = old ? next(old.dealer) : Math.floor(Math.random() * 4);
+    const deck = shuffle(suits.flatMap(s => Array.from({length: 13}, (_, i) => s + (i + 2))));
     const hands = Array.from({length: 4}, (_, i) => deck.slice(i * 13, i * 13 + 13).sort(compareCards));
     return { hands, dealer, turn: next(dealer), phase: "trump", trump: null,
       bids: Array(4).fill(null), tricks: [0,0,0,0], scores: old ? [...old.scores] : [0,0,0,0],
-      number: old ? old.number + 1 : 1, trick: [], delta: [], winningTeam: null };
+      number: old ? old.number + 1 : 1, trick: [], delta: [], winningTeam: null, history: old?.history ?? [] };
   }
 
   function legal(hand, trick) {
@@ -40,7 +45,7 @@ const FortyOne = (() => {
     if (g.phase === "trump" && suits.includes(pick)) {
       g.trump = pick;
       g.phase = "bid";
-    } else if (g.phase === "bid" && Number.isInteger(pick) && pick >= 2 && pick <= 13) {
+    } else if (g.phase === "bid" && Number.isInteger(pick) && pick >= minBid(g.scores[seat]) && pick <= 13) {
       g.bids[seat] = pick;
       g.turn = next(seat);
       if (g.bids.every(b => b !== null)) {
@@ -57,12 +62,14 @@ const FortyOne = (() => {
     } else return false;
     return true;
   }
-  function collect(g) {
+  function collect(g, names) {
     if (g.pause || g.phase !== "trick") return;
     g.trick = [];
     if (g.hands[0].length) { g.phase = "play"; return; }
     g.delta = g.bids.map((b, i) => value(b) * (g.tricks[i] >= b ? 1 : -1));
     g.scores = g.scores.map((s, i) => s + g.delta[i]);
+    g.history ??= [];
+    g.history.push({number:g.number, names, bids:[...g.bids], tricks:[...g.tricks], delta:[...g.delta], scores:[...g.scores]});
     const totals = [0, 1].map(i => {
       const a = g.scores[i], b = g.scores[i + 2];
       return Math.max(a, b) >= 41 && Math.min(a, b) > 0 ? a + b : -Infinity;
@@ -79,7 +86,7 @@ const FortyOne = (() => {
     if (g.phase === "bid") {
       const estimate = hand.reduce((n, c) => n + Math.max(0, rank(c) - 10) / 4.5
         + (suit(c) === g.trump ? 0.42 : 0), 0);
-      return {type: g.phase, value: Math.min(13, Math.max(2, Math.round(estimate)))};
+      return {type: g.phase, value: Math.min(13, Math.max(minBid(g.scores[g.turn]), Math.round(estimate)))};
     }
     const cost = c => rank(c) + (suit(c) === g.trump ? 16 : 0);
     const options = [...legal(hand, g.trick)].sort((a,b) => cost(a) - cost(b));
@@ -94,6 +101,6 @@ const FortyOne = (() => {
     const {hands, ...rest} = g;
     return {...rest, pause: g.pause ?? null, hand: seat === null ? [] : [...hands[seat]].sort(compareCards), counts: hands.map(h => h.length)};
   }
-  return {suits, symbols, suitNames, suit, rank, face, value, deal, legal, winner, act, collect, bot, view};
+  return {suits, symbols, suitNames, suit, rank, face, value, minBid, shuffle, deal, legal, winner, act, collect, bot, view};
 })();
 if (typeof module !== "undefined") module.exports = FortyOne;

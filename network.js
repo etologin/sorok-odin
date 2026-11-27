@@ -15,11 +15,12 @@ const RoomNetwork = (() => {
 
   // Data channels can remain marked open after a phone loses its network.
   function watch(connection, onMessage, onLost) {
-    let lastSeen = Date.now(), timer, stopped = false;
+    let lastSeen = Date.now(), timer, probeTimer, stopped = false;
     function stop() {
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
+      clearTimeout(probeTimer);
       connection.close();
     }
     function lost() {
@@ -40,6 +41,7 @@ const RoomNetwork = (() => {
     connection.on("data", message => {
       if (stopped || !message || typeof message !== "object") return;
       lastSeen = Date.now();
+      clearTimeout(probeTimer);
       if (message.kind === "ping") send({kind: "pong"});
       else if (message.kind !== "pong") onMessage(message);
     });
@@ -49,7 +51,12 @@ const RoomNetwork = (() => {
       if (!document.hidden && Date.now() - lastSeen > heartbeatTimeout) lost();
       else send({kind: "ping"});
     }, heartbeatInterval);
-    return {send, stop};
+    function probe() {
+      if (!send({kind:"ping"})) {lost(); return;}
+      clearTimeout(probeTimer);
+      probeTimer = setTimeout(() => {if (!document.hidden) lost();}, 5500);
+    }
+    return {send, stop, probe};
   }
 
   function host(code, events, returning) {
@@ -98,8 +105,15 @@ const RoomNetwork = (() => {
     }
     open();
     deadline = setTimeout(() => events.fail("Сервер комнат не ответил. Попробуй ещё раз."), dialTimeout);
+    function wake() {
+      if (!document.hidden && (peer.disconnected || peer.destroyed)) signalLost();
+    }
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
     return {stop() {
       stopped = true;
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
       clearTimeout(retry);
       clearTimeout(deadline);
       peer.destroy();
@@ -109,9 +123,10 @@ const RoomNetwork = (() => {
   function guest(code, identity, events, returning) {
     let peer, link, deadline, retry, failures = 0, stopped = false;
     let joined = returning;
+    let resync = false, request = 0, pending, requestTimer;
     function wake() {
       if (document.hidden || stopped) return;
-      if (link?.send({kind:"ping"})) return;
+      if (link) {link.probe(); return;}
       if (!peer) {
         clearTimeout(retry);
         open();
@@ -119,7 +134,9 @@ const RoomNetwork = (() => {
     }
     function closeAttempt() {
       clearTimeout(deadline);
+      clearTimeout(requestTimer);
       deadline = null;
+      pending = null;
       const old = peer;
       peer = null;
       link?.stop();
@@ -158,6 +175,11 @@ const RoomNetwork = (() => {
               events.fail(message.reason, message.kind === "closed");
             } else if (message.kind === "room") {
               clearTimeout(deadline);
+              resync = message.resync === true;
+              if (pending !== null && message.ack === pending) {
+                clearTimeout(requestTimer);
+                pending = null;
+              }
               joined = true;
               failures = 0;
               events.update(message);
@@ -170,7 +192,22 @@ const RoomNetwork = (() => {
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("online", wake);
     return {
-      send: message => link?.send(message),
+      send(message) {
+        const tracked = resync && ["action", "sync", "pause-game", "take-seat", "choose-seat"].includes(message.kind);
+        if (!tracked) return link?.send(message);
+        const current = peer, id = ++request;
+        const unresponsive = "Стол перестал отвечать. Восстанавливаем связь.";
+        if (!link?.send({...message, request:id})) {failed(current, unresponsive); return false;}
+        pending = id;
+        clearTimeout(requestTimer);
+        requestTimer = setTimeout(() => {
+          // An action uses its original revision, so retrying a lost move cannot apply it twice.
+          const retryMessage = message.kind === "action" ? message : {kind:"sync"};
+          if (!link?.send({...retryMessage, request:id})) {failed(current, unresponsive); return;}
+          requestTimer = setTimeout(() => failed(current, unresponsive), 4000);
+        }, 2200);
+        return true;
+      },
       stop() {
         stopped = true;
         document.removeEventListener("visibilitychange", wake);

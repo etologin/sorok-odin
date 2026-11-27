@@ -19,11 +19,139 @@ main{max-width:1250px;margin:auto;padding:clamp(18px,3vw,42px)}h1,h2,h3,p{margin
 dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radius:16px;padding:25px;width:min(92vw,520px);max-height:83svh;box-shadow:0 15px 65px #05141099}dialog::backdrop{background:#071611c9}dialog h2{margin-bottom:16px}dialog li{line-height:1.5;margin:.55em 0}dialog ol{padding-left:1.3em}dialog .primary{margin-top:14px}.scores{width:100%;border-collapse:collapse;text-align:left}.scores td,.scores th{padding:9px 5px;border-bottom:1px solid var(--line)}.scores th{font-size:13px;color:var(--soft)}
 @media(max-width:720px){header{height:54px}.brand{font-size:20px}.quiet{padding:7px 12px}main{padding:12px}.home{grid-template-columns:1fr;align-content:center;min-height:calc(100svh - 85px)}.homecopy{padding:22px 26px 30px;grid-row:2;text-align:center}.homecopy h1{font-size:clamp(51px,12vw,75px);margin:10px 0}.homecopy h1 br{display:none}.homecopy p{margin:12px auto 18px}.homecopy .actions{align-items:stretch}.art{grid-row:1;height:clamp(160px,26svh,250px);margin-top:24px}.hero-card{width:102px;font-size:102px}.orbit{width:166px}.motif{font-size:16px}.gamebar h2{font-size:19px}.felt{min-height:232px;height:30svh;border-radius:25px}.seat{font-size:13px}.seat strong{max-width:10ch}.seat small{font-size:11px}.seat .stack{height:15px;font-size:17px}.s1{left:15%}.s3{left:85%}.controls{padding:10px;margin:9px 0}.chip{padding:7px 9px}.trickcard{width:35px;height:50px;font-size:35px}.trickcard.t1{transform:translateX(-32px) rotate(-8deg)}.trickcard.t3{transform:translateX(32px) rotate(8deg)}.panel{margin:15px auto}.home h1 br:after{content:" "}}
 @media(prefers-reduced-motion:no-preference){.playing,.chip,button{transition:transform .15s,background .15s}}
-.trump{margin:0 0 9px;color:var(--soft);font-size:15px}
-.trump strong{color:var(--gold);overflow-wrap:anywhere}
+.trump-badge {
+  position: absolute;
+  top: clamp(12px, 2.7vw, 28px);
+  left: clamp(13px, 3vw, 34px);
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 35%;
+  padding: 6px 8px;
+  border: 1px solid #e3bd7540;
+  border-radius: 12px;
+  background: #14362b;
+}
+.trump-badge.chosen {
+  border-color: #e3bd7590;
+  box-shadow: 0 0 18px #f9d07d37;
+}
+.trump-symbol {
+  font: 700 clamp(33px, 5vw, 66px)/.85 Georgia, serif;
+  color: #f8d68d;
+  text-shadow: 0 0 11px #f8d68d55;
+}
+.trump-badge.red .trump-symbol {
+  color: #ff9a8b;
+  text-shadow: 0 0 11px #ff9a8b70;
+}
+.trump-copy {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.trump-copy strong { color: #ffe7b3; font-size: clamp(12px, 2.2vw, 17px); }
+.trump-copy small,
+.trump-copy > span { color: var(--soft); font-size: 11px; }
+.trump-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #pauseGame { color: var(--gold); border-color: #e5ba7366; }
 .controls.paused { border-color: #e5ba7377; background: #294339; }
 .controls.paused h3 { color: var(--gold); }
+.panel select {
+  min-height: 43px;
+  padding: 8px 34px 8px 12px;
+  border: 1px solid #779386;
+  border-radius: 8px;
+  background: #102e26;
+  color: var(--ink);
+  font: inherit;
+}
+.member-profile, .seat-person { display: flex; align-items: center; gap: 6px; }
+.member-profile > div { display: grid; gap: 3px; }
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 1px solid #ffffff58;
+  background: #286554;
+  font: 17px/1 system-ui, sans-serif;
+}
+.avatar-fox, .avatar-tiger { background: #83553d; }
+.avatar-panda, .avatar-owl { background: #415f72; }
+.avatar-octopus, .avatar-cat { background: #674767; }
+.avatar-bear { background: #755545; }
+.avatar-picker { display: flex; flex-wrap: wrap; gap: 5px; margin: 0; padding: 0; border: 0; }
+.avatar-picker legend { margin-bottom: 6px; }
+.avatar-picker button { min-height: 38px; padding: 3px; border: 1px solid transparent; border-radius: 50%; background: transparent; }
+.avatar-picker button[aria-pressed="true"] { border-color: var(--gold); }
+@media (max-width: 720px) {
+  .seat { width: max-content; max-width: 36%; }
+  .seat .avatar { width: 22px; height: 22px; font-size: 14px; }
+  .seat-person { gap: 4px; }
+  .seat strong { max-width: 8ch; }
+}
+.seat.active {
+  z-index: 1;
+  background: #1b3b31;
+  box-shadow: inset 0 0 0 1px #f1c97f, 0 0 17px #f4c87538;
+}
+.seat.active strong:before { content: none; }
+.turn-badge {
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 700;
+  color: #2a291e;
+  background: #f1c984;
+  border-radius: 6px;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+.speech-layer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.speech {
+  position: absolute;
+  width: max-content;
+  max-width: min(42%, 185px);
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: #fff1d8;
+  color: #172b23;
+  box-shadow: 0 5px 12px #0b211f55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.speech-0 { left: 50%; bottom: 26%; transform: translateX(-50%); }
+.speech-1 { left: 7%; bottom: 64%; }
+.speech-2 { left: 50%; top: 29%; transform: translateX(-50%); }
+.speech-3 { right: 7%; bottom: 64%; }
+.speech.reaction { padding: 2px 8px; font-size: 26px; }
+.quick-reactions { display: flex; justify-content: center; gap: 5px; margin-top: 8px; }
+.quick-reactions .quiet { min-width: 36px; padding: 5px 8px; font-size: 17px; }
+.score-history { margin: 18px 0; }
+.score-history h3 { margin-bottom: 8px; }
+.score-round { border-bottom: 1px solid var(--line); }
+.score-round summary { cursor: pointer; padding: 9px 0; }
+.score-round .scores td, .score-round .scores th { padding: 6px 4px; }
+@media (max-width: 450px) {
+  header { padding-inline: 12px; }
+  header .brand { font-size: 18px; gap: 8px; white-space: nowrap; }
+  header .actions { flex-wrap: nowrap; gap: 4px; }
+  header .quiet { padding: 7px 8px; font-size: 13px; white-space: nowrap; }
+  .gamebar > div:first-child { flex: 0 0 auto; }
+  .gamebar h2 { white-space: nowrap; }
+  .gamebar .actions { display: grid; grid-template-columns: auto auto; }
+  .speech-1 { left: 26%; bottom: 55%; }
+  .speech-3 { right: 26%; bottom: 55%; }
+}
 .chat-feed{list-style:none;padding:0 10px 0 0;margin:0 0 14px;min-height:110px;max-height:42svh;overflow:auto;overscroll-behavior:contain}
 .chat-feed li{overflow-wrap:anywhere;border-bottom:1px solid var(--line);padding:7px 0}
 .chat-feed strong,#inviteLink{color:var(--gold)}
