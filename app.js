@@ -133,9 +133,13 @@
     selectCard(null);
     action("play", value);
   }
+  function canSelectBid(table) {
+    return table.phase === "bid" && seat !== null && table.bids[seat] === null;
+  }
   function wireDecision(table) {
     const phase = table.phase;
-    if (selectedDecision?.phase !== phase || table.turn !== seat) selectedDecision = null;
+    const ownTurn = table.turn === seat;
+    if (selectedDecision?.phase !== phase || !(phase === "bid" ? canSelectBid(table) : ownTurn)) selectedDecision = null;
     const confirm = $("confirmDecision");
     if (!confirm) return;
     const trump = phase === "trump";
@@ -144,7 +148,7 @@
     function paint() {
       const value = selectedDecision?.value;
       for (const option of options) option.setAttribute("aria-pressed", String(valueOf(option) === value));
-      confirm.disabled = value === undefined;
+      confirm.disabled = !ownTurn || value === undefined;
       if (value === undefined) confirm.textContent = trump ? "Подтвердить козырь" : "Подтвердить ставку";
       else confirm.textContent = trump ? `Подтвердить ${G.symbols[value]} ${G.suitNames[value]}` : `Подтвердить ставку ${value}`;
     }
@@ -154,7 +158,7 @@
     };
     confirm.onclick = () => {
       const value = selectedDecision?.value;
-      if (value === undefined) return;
+      if (!ownTurn || value === undefined) return;
       selectedDecision = null;
       paint();
       action(phase, value);
@@ -726,6 +730,7 @@
   }
   function controls() {
     const g = state, mine = g.turn === seat && !waitingForState;
+    const selectingBid = canSelectBid(g) && !waitingForState;
     if (g.pause) {
       const canResume = !waitingForState && mayResume(seat, g.pause);
       const details = canResume ? "Карты и ход сохранены. Можно свернуть вкладку." : `Паузу включил игрок ${esc(g.pause.name)}.`;
@@ -738,9 +743,9 @@
       if (mine) choices = G.suits.map(s => `<button class="chip" data-suit="${s}"><b>${G.symbols[s]}</b>${G.suitNames[s]}</button>`).join("");
     } else if (g.phase === "bid") {
       title = mine ? "Сделай ставку" : `${displayName(g.turn)} делает ставку`;
-      const minimum = G.minBid(g.scores[g.turn]);
-      if (mine) {
-        detail = `Минимальная ставка — ${minimum}`;
+      if (selectingBid) {
+        const minimum = G.minBid(g.scores[seat]);
+        detail = mine ? `Минимальная ставка — ${minimum}` : "Можно выбрать свою ставку заранее.";
         choices = Array.from({length:14-minimum},(_,i) => `<button class="chip" data-bid="${i+minimum}">${i+minimum}</button>`).join("");
       }
     } else if (g.phase === "play") {
@@ -753,7 +758,7 @@
       if (mode !== "guest") choices = button("advance", g.phase === "over" ? "Новая партия" : "Следующая раздача");
       else detail += " Продолжает ведущий.";
     }
-    if (mine && (g.phase === "trump" || g.phase === "bid")) {
+    if (selectingBid || (mine && g.phase === "trump")) {
       const label = g.phase === "trump" ? "Козырная масть" : "Размер ставки";
       choices = `<div class="decision-panel"><div class="choices" role="group" aria-label="${label}">${choices}</div>
         <button type="button" class="primary" id="confirmDecision" disabled></button></div>`;
