@@ -6,7 +6,7 @@ const FortyOne = (() => {
   const next = seat => (seat + 1) % 4;
   const suit = card => card[0];
   const rank = card => Number(card.slice(1));
-  const face = card => ({ 11: "В", 12: "Д", 13: "К", 14: "Т" }[rank(card)] || String(rank(card)));
+  const face = card => ({ 11: "J", 12: "Q", 13: "K", 14: "A" }[rank(card)] || String(rank(card)));
   const value = bid => bid * (bid >= 10 ? 3 : bid >= 7 ? 2 : 1);
 
   function deal(old) {
@@ -92,7 +92,7 @@ const FortyOne = (() => {
   }
   function view(g, seat) {
     const {hands, ...rest} = g;
-    return {...rest, hand: [...hands[seat]], counts: hands.map(h => h.length)};
+    return {...rest, hand: seat === null ? [] : [...hands[seat]], counts: hands.map(h => h.length)};
   }
   return {suits, symbols, suitNames, suit, rank, face, value, deal, legal, winner, act, collect, bot, view};
 })();

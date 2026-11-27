@@ -7,8 +7,11 @@
   const button = (id, label, cls = "primary") => `<button class="${cls}" id="${id}">${label}</button>`;
   const on = (id, fn) => { if ($(id)) $(id).onclick = fn; };
   const bots = ["Алия", "Лев", "Мира", "Тимур"];
-  let mode = "home", peer, hostLink, connections = new Map(), players, game, state, seat = 0;
-  let room = "", nickname = "", revision = 0, timer, netTimer;
+  const guestSeats = [2, 1, 3];
+  const connections = new Map();
+  let mode = "home", network, players, game, state, seat = 0;
+  let room = "", nickname = "", revision = 0, timer, networkStatus = "", waitingForState = false;
+  let seatTokens = [], chat = [];
   try { nickname = localStorage.getItem("41-name") || ""; } catch {}
   function showModal(content) {
     $("modalBody").innerHTML = content;
@@ -23,11 +26,15 @@
     <li>Взял не меньше заявки — прибавь её стоимость, недобрал — вычти. Лишние взятки дополнительных очков не дают.</li>
     <li>Пара побеждает, когда у одного 41 очко или больше, а у напарника счёт выше нуля. При одновременной победе сравниваются суммы пар. Если равны, играется ещё одна раздача.</li></ol>`));
   function clean() {
-    clearTimeout(timer); clearTimeout(netTimer);
-    const old = peer;
-    peer = null; hostLink = null; connections.clear();
-    if (old) old.destroy();
+    clearTimeout(timer?.id);
+    timer = null;
+    const old = network;
+    network = null;
+    for (const member of connections.values()) member.link.stop();
+    connections.clear();
+    old?.stop();
     game = null; state = null; room = ""; mode = "home"; seat = 0; revision = 0;
+    seatTokens = []; chat = []; networkStatus = ""; waitingForState = false;
   }
   function home(message = "") {
     clean();
@@ -42,125 +49,271 @@
   }
   function leave() {
     if (mode === "home") return;
-    if (!game && !peer && mode !== "guest") {home(); return;}
+    if (mode === "setup") {home(); return;}
     showModal(`<h2>Выйти из игры?</h2><p>${mode === "host" ? "Комната закроется для всех игроков." : "Текущая партия на этом устройстве завершится."}</p><br>${button("exitGame","Выйти","secondary")}`);
-    on("exitGame", () => {dialog.close(); home();});
+    on("exitGame", () => {
+      dialog.close();
+      if (mode === "host") {
+        forgetSession();
+        for (const member of connections.values()) member.link.send({kind:"closed", reason:"Ведущий закрыл комнату."});
+        setTimeout(home, 250);
+      } else {
+        if (mode === "guest") forgetSession();
+        home();
+      }
+    });
   }
   on("brand", e => {e.preventDefault(); leave();});
   function card(c, cls, playable = null) {
     const s = G.suit(c), f = G.face(c), symbol = G.symbols[s];
     const klass = `playing ${s === "h" || s === "d" ? "red" : ""} ${cls}`;
-    const label = `${({"В":"Валет","Д":"Дама","К":"Король","Т":"Туз"}[f] || f)}, ${G.suitNames[s]}`;
+    const label = `${({J:"Валет",Q:"Дама",K:"Король",A:"Туз"}[f] || f)}, ${G.suitNames[s]}`;
     const inside = `<span class="corner">${f}<i>${symbol}</i></span><span class="pip">${symbol}</span><span class="corner flip">${f}<i>${symbol}</i></span>`;
     return playable === null ? `<span class="${klass}" role="img" aria-label="${label}">${inside}</span>` :
       `<button aria-label="${label}" class="${klass}" data-card="${c}" ${playable ? "" : "disabled"}>${inside}</button>`;
   }
-  function setup(message = "", code = "") {
+  const sessionKey = "41-room-v2";
+  const invitation = new URLSearchParams(location.search).get("room") || "";
+  const validCode = code => /^\d{6}$/.test(code);
+  const validToken = token => typeof token === "string" && /^[a-f0-9-]{36}$/.test(token);
+  function saveSession(data) {
+    try {sessionStorage.setItem(sessionKey, JSON.stringify(data));} catch {}
+  }
+  function readSession() {
+    try {return JSON.parse(sessionStorage.getItem(sessionKey));} catch {return null;}
+  }
+  function forgetSession() {
+    try {sessionStorage.removeItem(sessionKey);} catch {}
+  }
+  function setup(message = "", code = validCode(invitation) ? invitation : "") {
     clean(); mode = "setup";
     screen.innerHTML = `<section class="panel"><h2>С друзьями</h2><label>Твоё имя<input id="name" maxlength="16" autocomplete="nickname" value="${esc(nickname)}" placeholder="Игрок"></label>
       ${button("create","Создать комнату")}<div class="divider"></div><label>Код комнаты<input id="code" maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="6 цифр" value="${esc(code)}"></label>
-      ${button("join","Войти по коду","secondary")}<p class="notice" role="status" id="netMsg">${esc(message)}</p></section>`;
+      <div class="actions">${button("join","Войти по коду","secondary")}${button("watch","Смотреть","quiet")}</div>
+      <p class="notice" role="status" id="netMsg">${esc(message)}</p></section>`;
     on("create", () => connect(true));
     on("join", () => connect(false));
+    on("watch", () => connect(false, true));
     $("code").onkeydown = e => {if (e.key === "Enter") connect(false);};
   }
-  function connect(host) {
+  function connect(host, spectator = false) {
     const code = $("code").value.trim();
-    if (!host && !/^\d{6}$/.test(code)) {$("netMsg").textContent = "Введи шесть цифр кода."; return;}
+    if (!host && !validCode(code)) {$("netMsg").textContent = "Введи шесть цифр кода."; return;}
     nickname = $("name").value.trim().slice(0,16) || "Игрок";
-    try {localStorage.setItem("41-name",nickname);} catch {}
-    if (!window.Peer) {$("netMsg").textContent = "Не удалось загрузить модуль связи. Обнови страницу."; return;}
+    try {localStorage.setItem("41-name", nickname);} catch {}
+    const previous = readSession();
+    const returning = !host && previous?.mode === "guest" && previous.room === code;
     room = host ? String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000) : code;
-    mode = host ? "host" : "guest"; players = [nickname,null,null,null];
-    const prefix = "sorok-odin-etologin-v1-";
-    let p;
-    try { p = new Peer(host ? prefix + room : undefined, {secure:true}); }
-    catch { setup("Этот браузер не поддерживает подключение. Попробуй другой браузер.", code); return; }
-    peer = p;
-    const fail = msg => { if (peer === p) setup(msg, code); };
-    screen.innerHTML = `<section class="panel"><h2>Подключение…</h2><p>Связываемся со столом.</p>${button("cancel","Отмена","secondary")}</section>`;
-    on("cancel", () => setup());
-    netTimer = setTimeout(() => fail("Время подключения истекло. Проверь сеть и код комнаты."), 22000);
-    p.on("error", e => {
-      if (peer !== p) return;
-      if (host && (game || mode === "host" && $("roomcode")) && e.type === "peer-unavailable") return;
-      fail(({"peer-unavailable":"Комната не найдена. Проверь код и попроси ведущего открыть стол.",
-        "unavailable-id":"Этот код уже занят. Создай комнату ещё раз."})[e.type] || "Связь с комнатой прервалась. Проверь интернет и попробуй снова.");
+    const identity = host ? null : {name:nickname, token:returning ? previous.identity.token : crypto.randomUUID(), spectator};
+    startNetwork(host, identity, returning);
+  }
+  function startNetwork(host, identity, returning = false) {
+    mode = host ? "host" : "guest";
+    players = [nickname || "Игрок", null, null, null];
+    const code = room;
+    const fail = (message, closed = false) => {
+      if (closed) forgetSession();
+      setup(message, code);
+    };
+    function status(message) {
+      if (!host && (state || $("roomcode"))) waitingForState = true;
+      networkStatus = message;
+      if (state) render();
+      else if ($("roomcode")) lobby();
+      else $("netMsg").textContent = message;
+    }
+    screen.innerHTML = `<section class="panel"><h2>Подключение…</h2><p role="status" id="netMsg">${returning ? "Возвращаемся за стол…" : "Связываемся со столом."}</p>${button("cancel","Отмена","secondary")}</section>`;
+    on("cancel", () => {forgetSession(); setup("", code);});
+    try {
+      network = host ? RoomNetwork.host(code, {
+        ready() {networkStatus = ""; broadcast();}, accept, status, fail
+      }, returning) : RoomNetwork.guest(code, identity, {
+        update(message) {
+          seat = message.seat;
+          players = message.players;
+          revision = message.revision;
+          state = message.state;
+          chat = message.chat;
+          networkStatus = ""; waitingForState = false;
+          identity.spectator = seat === null;
+          saveSession({mode:"guest", room:code, identity});
+          if (state) render();
+          else lobby();
+          updateChat();
+        }, status, fail
+      }, returning);
+    } catch {
+      fail("Не удалось запустить сетевую игру. Открой сайт в браузере.");
+    }
+  }
+  function findSeat(token) {
+    return guestSeats.find(i => seatTokens[i] === token && players[i] === null)
+      ?? guestSeats.find(i => players[i] === null && !seatTokens[i])
+      ?? guestSeats.find(i => players[i] === null)
+      ?? null;
+  }
+  function claim(member, token) {
+    member.seat = findSeat(token);
+    if (member.seat === null) return;
+    seatTokens[member.seat] = token;
+    players[member.seat] = member.name;
+  }
+  function accept(connection) {
+    const token = connection.metadata?.token;
+    if (!validToken(token)) {connection.close(); return;}
+    const previous = connections.get(token);
+    if (!previous && connections.size >= 24) {
+      connection.send({kind:"reject", reason:"Комната заполнена."});
+      setTimeout(() => connection.close(), 350);
+      return;
+    }
+    previous?.link.stop();
+    const name = connection.metadata?.name;
+    const member = {name:typeof name === "string" && name.trim().slice(0, 16) || "Игрок", seat:previous?.seat ?? null, lastChat:previous?.lastChat || 0};
+    if (member.seat !== null) players[member.seat] = member.name;
+    else if (!connection.metadata?.spectator) claim(member, token);
+    member.link = RoomNetwork.watch(connection, message => {
+      if (connections.get(token) !== member) return;
+      if (message.kind === "chat" && Date.now() - member.lastChat >= 1000 && addChat(member.name, message.text)) {
+        member.lastChat = Date.now();
+      } else if (message.kind === "take-seat" && member.seat === null) {
+        claim(member, token);
+        broadcast();
+      } else if (message.kind === "action" && member.seat !== null && game && message.revision === revision) {
+        applyAction(member.seat, message.action);
+      }
+    }, () => {
+      if (connections.get(token) !== member) return;
+      connections.delete(token);
+      if (member.seat !== null) players[member.seat] = null;
+      broadcast();
     });
-    p.on("connection", conn => {if (peer === p && host) accept(conn, p); else conn.close();});
-    p.on("open", () => {
-      if (peer !== p) return;
-      if (host) {clearTimeout(netTimer); lobby(); return;}
-      const conn = p.connect(prefix + room, {reliable:true, metadata:{name:nickname}});
-      hostLink = conn;
-      conn.on("data", msg => {
-        if (peer !== p || !msg) return;
-        if (msg.kind === "reject") {fail(msg.reason); return;}
-        if (msg.kind !== "lobby" && msg.kind !== "game") return;
-        clearTimeout(netTimer);
-        seat = msg.seat; players = msg.players;
-        if (msg.kind === "lobby") lobby();
-        else { revision = msg.revision; state = msg.state; render(); }
-      });
-      conn.on("close", () => {if (peer === p) home("Ведущий покинул стол или соединение потеряно.");});
-      conn.on("error", () => fail("Не удалось соединиться с ведущим. Попробуй другую сеть."));
+    connections.set(token, member);
+    broadcast();
+  }
+  function invite() {
+    const url = new URL(location.href);
+    url.search = "";
+    url.hash = "";
+    url.searchParams.set("room", room);
+    showModal(`<h2>Пригласить друзей</h2><p>Код комнаты <strong>${room}</strong>. Друзья могут занять места ботов в любой момент.</p>
+      <p><a id="inviteLink" href="${esc(url.href)}">${esc(url.href)}</a></p>${button("copyInvite","Скопировать ссылку","secondary")}`);
+    on("copyInvite", async () => {
+      try {
+        await navigator.clipboard.writeText(url.href);
+        if ($("copyInvite")) $("copyInvite").textContent = "Ссылка скопирована";
+      } catch {window.getSelection()?.selectAllChildren($("inviteLink"));}
     });
   }
-  function accept(conn, p) {
-    let assigned = -1;
-    conn.on("open", () => {
-      if (peer !== p) return;
-      assigned = game ? -1 : [2,1,3].find(i => !connections.has(i)) ?? -1;
-      if (assigned < 0) {
-        conn.send({kind:"reject",reason: game ? "Партия уже началась." : "Все четыре места заняты."});
-        setTimeout(() => conn.close(), 350); return;
+  function statusMarkup() {
+    return networkStatus ? `<p class="notice" role="status">${esc(networkStatus)}</p>` : "";
+  }
+  function updateChat() {
+    const feed = $("chatFeed");
+    if (!feed) return;
+    const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 35;
+    feed.innerHTML = chat.length ? chat.map(({name,text}) =>
+      `<li><strong>${esc(name)}</strong> ${esc(text)}</li>`).join("") : "<li>Пока сообщений нет.</li>";
+    if (atBottom) feed.scrollTop = feed.scrollHeight;
+  }
+  function addChat(name, text) {
+    if (typeof text !== "string" || !text.trim()) return false;
+    chat = [...chat.slice(-39), {name, text:text.trim().slice(0, 240)}];
+    broadcast();
+    return true;
+  }
+  function openChat() {
+    showModal(`<h2>Чат комнаты</h2><ul class="chat-feed" id="chatFeed" role="log"></ul>
+      <form class="chat-form" id="chatForm"><input id="chatText" aria-label="Сообщение" maxlength="240" placeholder="Сообщение">
+      <button class="secondary">Отправить</button><p id="chatError" class="notice" role="status"></p></form>`);
+    updateChat();
+    $("chatForm").onsubmit = event => {
+      event.preventDefault();
+      const input = $("chatText"), message = input.value.trim();
+      if (!message) return;
+      if (mode === "guest" && (waitingForState || !network.send({kind:"chat", text:message}))) {
+        $("chatError").textContent = "Связь восстанавливается. Попробуй отправить чуть позже.";
+        return;
       }
-      connections.set(assigned,conn);
-      players[assigned] = String(conn.metadata?.name || "Игрок").trim().slice(0,16) || "Игрок";
-      broadcast();
-    });
-    conn.on("data", msg => {
-      if (peer !== p || connections.get(assigned) !== conn || !game || msg?.revision !== revision) return;
-      if (G.act(game, assigned, msg.action)) broadcast();
-    });
-    const disconnect = () => {
-      if (peer !== p || connections.get(assigned) !== conn) return;
-      connections.delete(assigned); players[assigned] = null;
-      broadcast();
+      if (mode === "host") addChat(players[0], message);
+      input.value = "";
+      $("chatError").textContent = "";
     };
-    conn.on("close", disconnect); conn.on("error", disconnect);
+  }
+  function roomButtons() {
+    if (!room) return "";
+    return button("chat", "Чат", "quiet") + button("invite", "Пригласить", "quiet");
+  }
+  function takeSeatButton() {
+    return seat === null && guestSeats.some(i => players[i] === null)
+      ? button("takeSeat", "Занять место") : "";
+  }
+  function wireRoomButtons() {
+    on("chat", openChat);
+    on("invite", invite);
+    on("takeSeat", () => {if (!waitingForState) network.send({kind:"take-seat"});});
   }
   function displayName(i) {return players[i] || bots[i];}
   function lobby() {
     screen.innerHTML = `<section class="panel"><h2>Комната</h2><div><p class="muted">Код для друзей</p><span id="roomcode" class="roomcode">${room}</span></div>
       <ul class="members">${players.map((name, i) => `<li><strong>${esc(name || bots[i])}</strong><small>${!name ? "Бот" : i === seat ? "Ты" : "За столом"}</small></li>`).join("")}</ul>
-      <p class="muted">${mode === "host" ? "Начинай, когда друзья подключатся. Свободные места займут боты. Держи вкладку ведущего открытой." : "Ждём, когда ведущий начнёт партию."}</p>
-      ${mode === "host" ? button("start","Начать партию") : ""}${button("leave","Выйти из комнаты","quiet")}</section>`;
+      <p class="muted">${mode === "host" ? "Свободные места займут боты. Друзья смогут присоединиться после начала." : "Ждём, когда ведущий начнёт партию."}</p>
+      ${statusMarkup()}${mode === "host" ? button("start","Начать партию") : takeSeatButton()}
+      <div class="actions">${roomButtons()}${button("leave","Выйти из комнаты","quiet")}</div></section>`;
     on("start", start); on("leave", leave);
+    wireRoomButtons();
   }
-  function start() {if (mode === "guest") return; game = G.deal(null); broadcast();}
+  function start() {if (mode === "guest") return; game = G.deal(null); gameChanged();}
+  function gameChanged() {
+    revision++;
+    broadcast();
+  }
+  function applyAction(player, action) {
+    if (!G.act(game, player, action)) return;
+    if (action.type === "trump") game.trumpBy = displayName(player);
+    gameChanged();
+  }
   function broadcast() {
-    clearTimeout(timer); revision++;
-    for (const [s, conn] of connections) {
-      if (conn.open) conn.send({kind:game ? "game" : "lobby",seat:s,players:[...players],revision,state:game ? G.view(game,s) : null});
+    if (mode === "host") saveSession({mode:"host", room, game, seatTokens, revision, chat, name:players[0]});
+    for (const member of connections.values()) {
+      member.link.send({kind:"room", seat:member.seat, players:[...players], revision, chat,
+        state:game ? G.view(game,member.seat) : null});
     }
+    updateChat();
     if (!game) {lobby(); return;}
     state = G.view(game,0); render();
-    if (game.phase === "trick") timer = setTimeout(() => {G.collect(game); broadcast();}, 1300);
-    else if (["trump","bid","play"].includes(game.phase) && players[game.turn] === null) {
-      timer = setTimeout(() => {G.act(game,game.turn,G.bot(game)); broadcast();}, 620);
-    }
+    scheduleTurn();
+  }
+  function scheduleTurn() {
+    const scheduled = game;
+    const scheduledRevision = revision;
+    if (timer?.game === scheduled && timer.revision === revision && timer.bot === (players[game.turn] === null)) return;
+    clearTimeout(timer?.id);
+    const bot = players[game.turn] === null;
+    const collect = game.phase === "trick";
+    if (!collect && !(bot && ["trump","bid","play"].includes(game.phase))) {timer = null; return;}
+    const id = setTimeout(() => {
+      timer = null;
+      if (collect) {
+        G.collect(game);
+        gameChanged();
+      } else applyAction(game.turn, G.bot(game));
+    }, collect ? 1300 : 620);
+    timer = {id, game:scheduled, revision:scheduledRevision, bot};
   }
   function action(type,value) {
-    if (mode === "guest") {if (hostLink?.open) hostLink.send({revision,action:{type,value}}); return;}
-    if (G.act(game,seat,{type,value})) broadcast();
+    if (mode === "guest") {
+      if (!waitingForState && seat !== null) network.send({kind:"action", revision, action:{type,value}});
+      return;
+    }
+    applyAction(seat, {type,value});
   }
   function scoreTable() {
     return `<table class="scores"><thead><tr><th>Игрок</th><th>Заявка</th><th>Взятки</th><th>Очки</th></tr></thead><tbody>${players.map((_,i) =>
       `<tr><td>${esc(displayName(i))}${i === seat ? " · ты" : ""}</td><td>${state.bids[i] ?? "—"}</td><td>${state.tricks[i]}</td><td>${state.scores[i]}${state.delta.length ? ` (${state.delta[i] > 0 ? "+" : ""}${state.delta[i]})` : ""}</td></tr>`).join("")}</tbody></table>`;
   }
   function controls() {
-    const g = state, mine = g.turn === seat;
+    const g = state, mine = g.turn === seat && !waitingForState;
     let title, detail = "", choices = "";
     if (g.phase === "trump") {
       title = mine ? "Выбери козырь" : `${displayName(g.turn)} выбирает козырь`;
@@ -178,22 +331,41 @@
       if (mode !== "guest") choices = button("advance", g.phase === "over" ? "Новая партия" : "Следующая раздача");
       else detail += " Продолжает ведущий.";
     }
-    return `<div><h3 role="status">${esc(title)}</h3>${detail ? `<p>${esc(detail)}</p>` : ""}</div><div class="choices">${choices}</div>`;
+    return `<div><h3 role="status">${esc(title)}</h3>${detail ? `<p>${esc(detail)}</p>` : ""}</div><div class="choices">${choices}${waitingForState ? "" : takeSeatButton()}</div>`;
   }
   function render() {
-    const g = state, relative = i => (i - seat + 4) % 4, playable = g.phase === "play" && g.turn === seat;
+    const g = state, relative = i => (i - (seat ?? 0) + 4) % 4;
+    const playable = g.phase === "play" && g.turn === seat && !waitingForState;
     const legal = G.legal(g.hand,g.trick);
-    screen.innerHTML = `<section><div class="gamebar"><div><h2>Раздача ${g.number}</h2><small>${room ? "Комната " + room : "Игра с ботами"} · Козырь ${g.trump ? `${G.symbols[g.trump]} ${G.suitNames[g.trump]}` : "не выбран"}</small></div>${button("score","Счёт","quiet")}</div>
-      <div class="felt">${players.map((_,i) => `<div class="seat s${relative(i)} ${i === g.turn ? "active" : ""}"><span class="stack" aria-hidden="true">▧▧▧</span><strong>${esc(i === seat ? "Ты" : displayName(i))}</strong><small>${i === seat ? "Твоя рука" : relative(i) === 2 ? "Напарник" : "Соперник"}${players[i] === null ? " · бот" : ""}</small><small>${g.tricks[i]} / ${g.bids[i] ?? "—"}</small></div>`).join("")}
+    const trump = g.trump ? `${G.symbols[g.trump]} ${G.suitNames[g.trump]} · ${esc(g.trumpBy || displayName((g.dealer + 1) % 4))}` : "не выбран";
+    const hand = seat === null ? "" : `<div class="handhead"><h3>Твои карты</h3></div>
+      <div class="hand">${g.hand.map(c => card(c, playable && !legal.includes(c) ? "unplayable" : "", playable && legal.includes(c))).join("")}</div>`;
+    screen.innerHTML = `<section><div class="gamebar"><div><h2>Раздача ${g.number}</h2><small>${room ? "Комната " + room : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div><div class="actions">${roomButtons()}${button("score","Счёт","quiet")}</div></div>
+      ${statusMarkup()}<div class="trump">Козырь <strong>${trump}</strong></div>
+      <div class="felt">${players.map((_,i) => `<div class="seat s${relative(i)} ${i === g.turn ? "active" : ""}"><span class="stack" aria-hidden="true">▧▧▧</span><strong>${esc(i === seat ? "Ты" : displayName(i))}</strong><small>${seat === null ? (players[i] === null ? "Бот" : "Игрок") : i === seat ? "Твоя рука" : (relative(i) === 2 ? "Напарник" : "Соперник") + (players[i] === null ? " · бот" : "")}</small><small>Заявка ${g.bids[i] ?? "—"} · Взято ${g.tricks[i]}</small></div>`).join("")}
       <div class="middle">${g.trick.map(p => card(p.card,`trickcard t${relative(p.seat)}`)).join("")}</div></div>
-      <div class="controls">${controls()}</div>${["result","over"].includes(g.phase) ? scoreTable() : ""}
-      <div class="handhead"><h3>Твои карты</h3><small>Взятки / заявка: ${g.tricks[seat]} / ${g.bids[seat] ?? "—"}</small></div>
-      <div class="hand">${g.hand.map(c => card(c, playable && !legal.includes(c) ? "unplayable" : "",playable && legal.includes(c))).join("")}</div></section>`;
+      <div class="controls">${controls()}</div>${["result","over"].includes(g.phase) ? scoreTable() : ""}${hand}</section>`;
     on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}`));
-    on("advance", () => {game = G.deal(game.phase === "over" ? null : game); broadcast();});
+    on("advance", () => {game = G.deal(game.phase === "over" ? null : game); gameChanged();});
+    wireRoomButtons();
     screen.querySelectorAll("[data-suit]").forEach(b => b.onclick = () => action("trump",b.dataset.suit));
     screen.querySelectorAll("[data-bid]").forEach(b => b.onclick = () => action("bid", Number(b.dataset.bid)));
     screen.querySelectorAll("[data-card]:enabled").forEach(b => b.onclick = () => action("play",b.dataset.card));
   }
-  home();
+  const previous = readSession();
+  if (previous && validCode(previous.room) && (!validCode(invitation) || previous.room === invitation)) {
+    room = previous.room;
+    if (previous.mode === "host") {
+      game = previous.game;
+      seatTokens = previous.seatTokens;
+      revision = previous.revision;
+      chat = previous.chat;
+      nickname = previous.name;
+      startNetwork(true, null, true);
+    } else if (previous.mode === "guest" && validToken(previous.identity?.token)) {
+      startNetwork(false, previous.identity, true);
+    } else if (validCode(invitation)) setup();
+    else home();
+  } else if (validCode(invitation)) setup();
+  else home();
 })();

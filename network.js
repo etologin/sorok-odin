@@ -1,0 +1,185 @@
+"use strict";
+const RoomNetwork = (() => {
+  const prefix = "sorok-odin-etologin-v2-";
+  const dialTimeout = 12000;
+  const heartbeatInterval = 4500;
+  const heartbeatTimeout = 45000;
+  const iceServers = [
+    {urls: "stun:stun.l.google.com:19302"},
+    {urls: "stun:stun.cloudflare.com:3478"}
+  ];
+
+  function makePeer(id) {
+    return new window.Peer(id, {secure: true, config: {iceServers}});
+  }
+
+  // Data channels can remain marked open after a phone loses its network.
+  function watch(connection, onMessage, onLost) {
+    let lastSeen = Date.now(), timer, stopped = false;
+    function stop() {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+      connection.close();
+    }
+    function lost() {
+      if (stopped) return;
+      stop();
+      onLost();
+    }
+    function send(message) {
+      if (stopped || !connection.open) return false;
+      try {
+        connection.send(message);
+        return true;
+      } catch {
+        lost();
+        return false;
+      }
+    }
+    connection.on("data", message => {
+      if (stopped || !message || typeof message !== "object") return;
+      lastSeen = Date.now();
+      if (message.kind === "ping") send({kind: "pong"});
+      else if (message.kind !== "pong") onMessage(message);
+    });
+    connection.on("error", lost);
+    connection.on("close", lost);
+    timer = setInterval(() => {
+      if (!document.hidden && Date.now() - lastSeen > heartbeatTimeout) lost();
+      else send({kind: "ping"});
+    }, heartbeatInterval);
+    return {send, stop};
+  }
+
+  function host(code, events, returning) {
+    let peer, retry, deadline, opened = false, stopped = false;
+    const transient = ["network", "server-error", "socket-error", "socket-closed"];
+    function ready() {
+      clearTimeout(deadline);
+      clearTimeout(retry);
+      opened = true;
+      events.ready();
+    }
+    function signalLost() {
+      if ((!opened && !returning) || stopped || retry) return;
+      events.status("Связь с сервером комнат восстанавливается…");
+      retry = setTimeout(() => {
+        retry = null;
+        if (stopped) return;
+        if (peer.destroyed) open();
+        else if (peer.disconnected) {
+          peer.reconnect();
+          signalLost();
+        }
+      }, 2500);
+    }
+    function open() {
+      const current = makePeer(prefix + code);
+      peer = current;
+      current.on("open", ready);
+      current.on("connection", conn => {
+        if (stopped || peer !== current) {conn.close(); return;}
+        conn.on("open", () => {
+          if (stopped || peer !== current) conn.close();
+          else events.accept(conn);
+        });
+      });
+      current.on("disconnected", signalLost);
+      current.on("error", error => {
+        if (stopped || peer !== current) return;
+        if (error.type === "unavailable-id") {
+          if (returning || opened) signalLost();
+          else events.fail("Код комнаты уже занят. Создай комнату ещё раз.");
+        } else if (transient.includes(error.type)) {
+          signalLost();
+        } else if (!opened) events.fail("Не удалось открыть комнату. Проверь интернет и попробуй снова.");
+      });
+    }
+    open();
+    deadline = setTimeout(() => events.fail("Сервер комнат не ответил. Попробуй ещё раз."), dialTimeout);
+    return {stop() {
+      stopped = true;
+      clearTimeout(retry);
+      clearTimeout(deadline);
+      peer.destroy();
+    }};
+  }
+
+  function guest(code, identity, events, returning) {
+    let peer, link, deadline, retry, failures = 0, stopped = false;
+    let joined = returning;
+    function wake() {
+      if (document.hidden || stopped) return;
+      if (link?.send({kind:"ping"})) return;
+      if (!peer) {
+        clearTimeout(retry);
+        open();
+      }
+    }
+    function closeAttempt() {
+      clearTimeout(deadline);
+      deadline = null;
+      const old = peer;
+      peer = null;
+      link?.stop();
+      link = null;
+      old?.destroy();
+    }
+    function failed(current, reason) {
+      if (stopped || current !== peer) return;
+      closeAttempt();
+      if (++failures >= 2 && !joined) {events.fail(reason); return;}
+      events.status(joined ? "Восстанавливаем связь с комнатой…" : "Пробуем подключиться снова…");
+      retry = setTimeout(open, Math.min(10000, failures * 1000));
+    }
+    function open() {
+      if (stopped) return;
+      const current = makePeer();
+      peer = current;
+      const timedOut = "Стол не ответил. Проверь, что ведущий в комнате, и попробуй другую сеть.";
+      deadline = setTimeout(() => failed(current, timedOut), dialTimeout);
+      current.on("error", error => {
+        if (link && ["network", "server-error", "socket-error", "socket-closed"].includes(error.type)) return;
+        failed(current, error.type === "peer-unavailable"
+          ? "Комната недоступна. Проверь код и попроси ведущего открыть стол."
+          : timedOut);
+      });
+      current.on("open", () => {
+        if (current !== peer) return;
+        const conn = current.connect(prefix + code, {reliable: true, serialization: "json", metadata: identity});
+        if (!conn) {failed(current, timedOut); return;}
+        conn.on("error", () => {if (!link) failed(current, timedOut);});
+        conn.on("close", () => {if (!link) failed(current, timedOut);});
+        conn.on("open", () => {
+          if (current !== peer) {conn.close(); return;}
+          link = watch(conn, message => {
+            if (message.kind === "reject" || message.kind === "closed") {
+              events.fail(message.reason, message.kind === "closed");
+            } else if (message.kind === "room") {
+              clearTimeout(deadline);
+              joined = true;
+              failures = 0;
+              events.update(message);
+            }
+          }, () => failed(current, timedOut));
+        });
+      });
+    }
+    open();
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
+    return {
+      send: message => link?.send(message),
+      stop() {
+        stopped = true;
+        document.removeEventListener("visibilitychange", wake);
+        window.removeEventListener("online", wake);
+        clearTimeout(retry);
+        closeAttempt();
+      }
+    };
+  }
+
+  return {host, guest, watch};
+})();
