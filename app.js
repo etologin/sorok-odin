@@ -326,6 +326,19 @@
   function forgetSession() {
     try {sessionStorage.removeItem(sessionKey);} catch {}
   }
+  function viewerId(code, previous) {
+    const key = "41-viewer-" + code;
+    const id = validToken(previous) ? previous : crypto.randomUUID();
+    try {
+      const saved = localStorage.getItem(key);
+      if (validToken(saved)) return saved;
+      localStorage.setItem(key, id);
+    } catch {}
+    return id;
+  }
+  window.addEventListener("pagehide", event => {
+    if (!event.persisted && mode === "guest" && seat === null) network?.send({kind:"watcher-exit"});
+  });
   function avatarMarkup(id) {
     if (isPhotoAvatar(id)) return `<img class="avatar avatar-photo" src="${id}" alt="">`;
     const key = avatarId(id);
@@ -483,6 +496,7 @@
       identity.dice = true;
       identity.ratingTicket = null;
       identity.avatar = avatarId(profileAvatar);
+      identity.viewerId = viewerId(room, identity.viewerId);
     }
     const code = room;
     const roomPhotos = [];
@@ -914,6 +928,7 @@
     previous?.link.stop();
     const name = connection.metadata?.name;
     const member = {name:typeof name === "string" && name.trim().slice(0, 16) || "Игрок", avatar:avatarId(connection.metadata?.avatar),
+      viewerId:validToken(connection.metadata?.viewerId) ? connection.metadata.viewerId : token,
       seat:previous?.seat ?? null, lastChat:previous?.lastChat || 0, peerId:connection.peer, voice:connection.metadata?.voice === true,
       mic:connection.metadata?.mic === true, listening:connection.metadata?.listening === true, dice:connection.metadata?.dice === true,
       ticket:validTicket(connection.metadata?.ratingTicket) ? connection.metadata.ratingTicket : null,
@@ -945,7 +960,7 @@
     }
     member.link = RoomNetwork.watch(connection, message => {
       if (connections.get(token) !== member) return;
-      if (message.kind === "leave") disconnect(true);
+      if (message.kind === "leave" || (message.kind === "watcher-exit" && member.seat === null)) disconnect(true);
       else if (message.kind === "rating-ticket") {
         const ticket = validTicket(message.ticket) ? message.ticket : null;
         if (member.ticket !== ticket) {
@@ -1312,8 +1327,17 @@
       const members = [...connections.values()];
       voiceRoster = members.filter(member => member.voice)
         .map(member => ({id:member.peerId, seat:member.seat, mic:member.mic, listening:member.listening}));
-      watchers = members.filter(member => member.seat === null)
-        .map(member => ({name:member.name, mic:member.voice && member.mic, listening:member.voice && member.listening}));
+      const viewers = new Map();
+      for (const member of members) {
+        if (member.seat !== null) continue;
+        const previous = viewers.get(member.viewerId);
+        viewers.set(member.viewerId, {
+          name:member.name,
+          mic:previous?.mic === true || member.voice && member.mic,
+          listening:previous?.listening === true || member.voice && member.listening
+        });
+      }
+      watchers = [...viewers.values()];
       if (voice.active && network?.id) voiceRoster.push({id:network.id, seat:hostSeat, mic:voice.microphoneReady, listening:voice.listening});
       saveSession({mode:"host", room, game, seatTokens, seatAvatars, seatNames, awayUntil, revision, chat, hostSeat, seating, botsEnabled, reseating,
         rankedId:ranked?.id, tableKey:publicTable?.key, name:players[hostSeat]});
