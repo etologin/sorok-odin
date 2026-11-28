@@ -7,11 +7,41 @@ const lookup = (db, id) => db.prepare("SELECT * FROM tournaments WHERE id = ?").
 const has = (entry, id) => entry.players.some(member => member.id === id);
 const teamFor = (state, id) => state.teams.find(team => has(team, id));
 const seriesScore = series => [0, 1].map(team => series.games.filter(game => game.winner === team).length);
+const historyDate = "COALESCE(json_extract(state, '$.finishedAt'), created_at)";
+const historyLimit = 20;
 
-export async function listTournaments(db) {
+export async function listTournaments(db, current = false) {
   const {results} = await db.prepare(`SELECT id, title, phase, json_array_length(json_extract(state, '$.teams')) AS pairs
-    FROM tournaments WHERE phase <> 'cancelled' ORDER BY created_at DESC LIMIT 30`).all();
+    FROM tournaments WHERE phase <> 'cancelled' AND (? = 0 OR phase <> 'finished') ORDER BY created_at DESC LIMIT 30`)
+    .bind(Number(current)).all();
   return {tournaments:results};
+}
+
+export async function listTournamentHistory(db, after = null) {
+  // A match can end before any player goes back to its tournament bracket.
+  const {results:pending} = await db.prepare(`SELECT t.* FROM tournaments t JOIN ranked_matches m
+    ON m.id = json_extract(t.state, '$.series[2].games[#-1].id')
+    WHERE t.phase = 'active' AND m.winner IS NOT NULL`).all();
+  for (const row of pending) await settle(db, row, JSON.parse(row.state));
+
+  const cursor = after ? await db.prepare(`SELECT ${historyDate} AS date FROM tournaments WHERE id = ? AND phase = 'finished'`)
+    .bind(after).first() : null;
+  if (after && !cursor) return error(404, "Страница истории не найдена.");
+  const {results} = await db.prepare(`SELECT id, title, created_at, state FROM tournaments
+    WHERE phase = 'finished' AND (? IS NULL OR (${historyDate}, id) < (?, ?))
+    ORDER BY ${historyDate} DESC, id DESC LIMIT ?`)
+    .bind(after, cursor?.date ?? null, after, historyLimit + 1).all();
+  const tournaments = results.slice(0, historyLimit).map(row => {
+    const state = JSON.parse(row.state);
+    const final = state.series.find(series => series.key === "final");
+    const winner = final.teams.indexOf(state.champion);
+    const names = id => state.teams.find(team => team.id === id).players.map(member => member.login);
+    const score = seriesScore(final);
+    return {id:row.id, title:row.title, createdAt:row.created_at, finishedAt:state.finishedAt ?? null,
+      champions:names(final.teams[winner]), runnersUp:names(final.teams[1 - winner]), bestOf:final.bestOf,
+      score:[score[winner], score[1 - winner]]};
+  });
+  return {tournaments, next:results.length > historyLimit ? tournaments.at(-1).id : null};
 }
 
 export async function createTournament(db, account, body) {
@@ -65,17 +95,23 @@ async function settle(db, row, state) {
   for (const series of state.series) {
     if (series.winner) continue;
     const latest = series.games.at(-1);
-    const result = await db.prepare("SELECT winner FROM ranked_matches WHERE id = ?").bind(latest.id).first();
+    const result = await db.prepare("SELECT winner, json_extract(game, '$.finishedAt') AS finished_at FROM ranked_matches WHERE id = ?")
+      .bind(latest.id).first();
     if (result?.winner !== 0 && result?.winner !== 1) continue;
     latest.winner = result.winner;
     changed = true;
     const target = (series.bestOf + 1) / 2;
-    if (seriesScore(series)[result.winner] >= target) series.winner = series.teams[result.winner];
-    else addGame(state, series, seeded);
+    if (seriesScore(series)[result.winner] >= target) {
+      series.winner = series.teams[result.winner];
+      if (series.key === "final") {
+        state.champion = series.winner;
+        state.finishedAt = result.finished_at;
+        phase = "finished";
+      }
+    } else addGame(state, series, seeded);
   }
   const [semi1, semi2, final] = state.series;
   if (!final && semi1.winner && semi2.winner) addSeries(state, "final", [semi1.winner, semi2.winner], seeded);
-  if (final?.winner) {state.champion = final.winner; phase = "finished";}
   if (!changed) return {row, state};
   if (await persist(db, row, state, phase, seeded)) return {row:{...row, phase}, state};
   const latest = await lookup(db, row.id);

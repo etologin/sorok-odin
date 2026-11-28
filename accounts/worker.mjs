@@ -1,6 +1,6 @@
 import Game from "../game.js";
 import {stickerImage, stickerLibrary} from "./stickers.mjs";
-import {createTournament, listTournaments, manageTournament, readTournament} from "./tournaments.mjs";
+import {createTournament, listTournamentHistory, listTournaments, manageTournament, readTournament} from "./tournaments.mjs";
 
 const encoder = new TextEncoder();
 const loginPattern = /^[a-zа-яё0-9_-]{3,16}$/iu;
@@ -143,6 +143,7 @@ function getMatch(db, id) {
 async function matchUpdate(db, match, game) {
   const delay = game.phase === "roll-result" ? Game.diceResultDelay : trickDelay;
   const collectAt = timedPhase(game) ? (match.collect_at || Date.now() + delay) : 0;
+  if (match.winner === null && game.phase === "over" && idPattern.test(match.room)) game.finishedAt = Date.now();
   const result = await db.prepare(`UPDATE ranked_matches SET game = ?, collect_at = ?, winner = ?, version = version + 1
     WHERE id = ? AND version = ?`).bind(JSON.stringify(game), collectAt, game.winningTeam, match.id, match.version).run();
   return result.meta.changes > 0;
@@ -225,7 +226,12 @@ async function updateTable(db, env, request, close) {
 async function endpoint(request, env, path) {
   const db = env.DB;
   const {method} = request;
-  if (path === "/tournaments" && method === "GET") return listTournaments(db);
+  if (path === "/tournaments" && method === "GET") return listTournaments(db, new URL(request.url).searchParams.get("view") === "current");
+  if (path === "/tournaments/history" && method === "GET") {
+    const after = new URL(request.url).searchParams.get("after");
+    if (after !== null && !idPattern.test(after)) throw new ApiError(400, "Проверь страницу истории.");
+    return listTournamentHistory(db, after);
+  }
   if (path === "/tournaments" && method === "POST") {
     const account = await authorize(request, db);
     await rateLimit(env.ROOM_LIMIT, "tournaments:" + account.id);

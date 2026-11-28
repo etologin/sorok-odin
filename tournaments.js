@@ -4,13 +4,20 @@ const TournamentUI = (() => {
   const phases = {registration:"Регистрация", active:"Идёт турнир", finished:"Завершён", cancelled:"Отменён"};
   const formats = '<option value="3">Bo3 · до двух побед</option><option value="5">Bo5 · до трёх побед</option>';
   const chooseFormat = (name, title) => `<label>${title}<select name="${name}">${formats}</select></label>`;
+  const historyDate = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", year:"numeric"});
 
   function open(root, startId, {escape, back, signIn, enter}) {
     let id = startId, data, last = "", running = false, closed = false, notice = "", readError = false, reading = false, generation = 0, draftId;
+    let history = false;
+    const historyPages = [null];
     root.innerHTML = `<section class="panel tournament-panel">
       <div class="tournament-heading"><h2>Турниры</h2><button type="button" class="quiet" data-tour="back">Назад</button></div>
+      <nav class="tournament-nav" aria-label="Разделы турниров"><div class="actions">
+        <button type="button" class="chip" data-tour="current" aria-pressed="true">Текущие</button>
+        <button type="button" class="chip" data-tour="history" aria-pressed="false">История</button></div></nav>
       <div class="tournament-body"></div><p class="notice tournament-notice" role="status"></p></section>`;
     const panel = root.querySelector(".tournament-panel");
+    const nav = panel.querySelector(".tournament-nav");
     const body = panel.querySelector(".tournament-body");
     const status = panel.querySelector(".tournament-notice");
     const isCurrent = () => !closed && panel.isConnected;
@@ -26,7 +33,8 @@ const TournamentUI = (() => {
         return `<article class="tournament-series"><h3>${pair.label} <small>Bo${pair.bestOf}</small></h3>
           <ul class="members">${pair.teams.map((id,i) => `<li${pair.winner === id ? ' class="tournament-winner"' : ""}>
             <span>${escape(names(id))}</span><strong>${pair.score[i]}</strong></li>`).join("")}</ul>
-          ${pair.winner ? `<small>Прошли ${escape(names(pair.winner))}</small>`
+          ${pair.winner ? `<details><summary>Победители партий</summary><ol>${pair.games.map(game =>
+              `<li>${escape(names(pair.teams[game.winner]))}</li>`).join("")}</ol></details>`
             : `<div class="actions"><small>Партия ${pair.games.length}</small>
               ${canPlay ? `<button class="primary" data-match="${playing.id}" type="button">Играть</button>` : ""}
               <button class="quiet" data-match="${playing.id}" data-watch="true" type="button">Смотреть</button></div>`}</article>`;
@@ -58,9 +66,25 @@ const TournamentUI = (() => {
       </div>`;
     }
 
+    function archive(page) {
+      const rows = page.tournaments.map(event => {
+        const date = historyDate.format(event.finishedAt ?? event.createdAt);
+        return `<li><div><strong>${escape(event.title)}</strong>
+          <small>${event.finishedAt === null ? "Создан" : "Завершён"} ${date}</small>
+          <small class="tournament-winner">Победители · ${escape(event.champions.join(" и "))}</small>
+          <small>Финал Bo${event.bestOf} · ${event.score.join(":")} · ${escape(event.runnersUp.join(" и "))}</small></div>
+          <button type="button" class="quiet" data-open="${event.id}" aria-label="Сетка турнира ${escape(event.title)}">Сетка</button></li>`;
+      }).join("");
+      const newer = historyPages.length > 1 ? '<button type="button" class="quiet" data-tour="newer">К новым</button>' : "";
+      const older = page.next ? '<button type="button" class="quiet" data-tour="older">К старым</button>' : "";
+      return `<section class="tournament-series"><h3>История турниров</h3>
+        ${rows ? `<ul class="members tournament-list">${rows}</ul>` : '<p class="muted">Завершённых турниров пока нет.</p>'}
+        ${newer || older ? `<div class="actions">${newer}${older}</div>` : ""}</section>`;
+    }
+
     function paint() {
       if (!isCurrent() || !data) return;
-      const signature = JSON.stringify([id, A.signedIn, data]);
+      const signature = JSON.stringify([id, history, A.signedIn, data]);
       if (signature === last) return;
       last = signature;
       const active = document.activeElement;
@@ -68,8 +92,10 @@ const TournamentUI = (() => {
       if (id) {
         body.innerHTML = `<div class="tournament-heading"><div><h3>${escape(data.title)}</h3>
           <small>${phases[data.phase]} · Полуфиналы Bo${data.formats.semi} · Финал Bo${data.formats.final}</small></div>
-          <button type="button" class="quiet" data-tour="list">Все турниры</button></div>
+          <button type="button" class="quiet" data-tour="list">${history ? "К истории" : "Все турниры"}</button></div>
           ${data.phase === "registration" ? registration(data) : data.phase === "cancelled" ? "" : bracket(data)}`;
+      } else if (history) {
+        body.innerHTML = archive(data);
       } else {
         body.innerHTML = `<div class="tournament-grid"><div class="tournament-series"><h3>Список</h3>
           ${data.length ? `<ul class="members tournament-list">${data.map(event => `<li><div>
@@ -95,7 +121,7 @@ const TournamentUI = (() => {
       const target = id, request = generation;
       reading = true;
       try {
-        const result = target ? await A.tournament(target) : await A.tournaments();
+        const result = await (target ? A.tournament(target) : history ? A.tournamentHistory(historyPages.at(-1)) : A.tournaments());
         if (!isCurrent() || generation !== request || running) return;
         data = result;
         if (readError) stateNotice("");
@@ -117,6 +143,9 @@ const TournamentUI = (() => {
       generation++;
       data = null;
       last = "";
+      nav.hidden = Boolean(target);
+      nav.querySelector('[data-tour="current"]').setAttribute("aria-pressed", String(!history));
+      nav.querySelector('[data-tour="history"]').setAttribute("aria-pressed", String(history));
       body.innerHTML = '<p class="muted" role="status">Загружаем…</p>';
       readError = false;
       stateNotice("");
@@ -156,7 +185,17 @@ const TournamentUI = (() => {
       const action = control.dataset.tour;
       if (action === "back") back();
       else if (action === "list") navigate(null);
-      else if (action === "sign-in") signIn();
+      else if (action === "current" || action === "history") {
+        history = action === "history";
+        historyPages.length = 1;
+        navigate(null);
+      } else if (action === "older" && data?.next) {
+        historyPages.push(data.next);
+        navigate(null);
+      } else if (action === "newer" && historyPages.length > 1) {
+        historyPages.pop();
+        navigate(null);
+      } else if (action === "sign-in") signIn();
       else if (control.dataset.open) navigate(control.dataset.open);
       else if (control.dataset.match) enter(id, control.dataset.match, control.dataset.watch === "true");
       else if (action === "cancel") {
