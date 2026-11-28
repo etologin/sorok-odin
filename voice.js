@@ -1,21 +1,28 @@
 "use strict";
 const RoomVoice = (() => {
   function create(transport, changed) {
-    const calls = new Map();
+    const calls = new Map(), offers = new Map();
     let context, outgoing, microphone, source, retry;
     let roster = [], ownSeat = null, forcedSeat = null, waiting = false;
     let wantsMic = false, micRequest = 0, error = "";
-    let listening = false, reportQueued = false;
+    let listening = false, playbackBlocked = false, reportQueued = false;
+
+    function trackReady(link) {
+      return link.ice !== "disconnected" && link.stream?.getAudioTracks().some(track =>
+        track.readyState === "live" && !track.muted && track.enabled);
+    }
 
     function reportListening() {
       if (reportQueued) return;
       reportQueued = true;
       queueMicrotask(() => {
         reportQueued = false;
-        const ready = [...calls.values()].some(({audio}) => audio?.srcObject
-          && audio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !audio.paused && !audio.muted);
-        if (ready === listening) return;
+        const audible = [...calls.values()].filter(link => link.audio && !link.audio.muted && trackReady(link));
+        const ready = audible.some(({audio}) => !audio.paused && audio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA);
+        const blocked = audible.some(link => link.blocked && link.audio.paused);
+        if (ready === listening && blocked === playbackBlocked) return;
         listening = ready;
+        playbackBlocked = blocked;
         changed();
       });
     }
@@ -28,18 +35,31 @@ const RoomVoice = (() => {
         if (!link.audio) continue;
         const peer = roster.find(p => p.id === id);
         link.audio.muted = waiting || choosing || (forcedSeat !== null && peer?.seat === forcedSeat);
-        playRemote(link.audio);
+        if (!link.blocked) playRemote(link);
       }
       reportListening();
     }
-    function playRemote(audio) {
-      if (audio.paused && audio.srcObject) audio.play().then(reportListening).catch(() => {});
+    function playRemote(link) {
+      const {audio} = link;
+      if (!audio?.paused || !audio.srcObject || link.pendingPlay) return;
+      const attempt = audio.play();
+      link.pendingPlay = attempt;
+      attempt.then(() => {
+        link.blocked = false;
+        reportListening();
+      }).catch(error => {
+        if (error.name === "NotAllowedError") {
+          link.blocked = true;
+          reportListening();
+        }
+      }).finally(() => {if (link.pendingPlay === attempt) link.pendingPlay = null;});
     }
     function removeCall(id, expected) {
       const link = calls.get(id);
       if (!link || expected && link !== expected) return;
       calls.delete(id);
       clearTimeout(link.deadline);
+      link.events?.abort();
       if (link.audio) {
         link.audio.pause();
         link.audio.srcObject = null;
@@ -53,44 +73,86 @@ const RoomVoice = (() => {
       const link = {call};
       calls.set(id, link);
       function reconnect() {
+        if (calls.get(id) !== link) return;
         removeCall(id, link);
         schedule();
       }
+      function checkStream() {
+        if (calls.get(id) !== link) return;
+        if (trackReady(link)) {
+          clearTimeout(link.deadline);
+          link.deadline = null;
+        } else link.deadline ??= setTimeout(reconnect, 12000);
+        reportListening();
+      }
       call.on("close", reconnect);
       call.on("error", reconnect);
+      call.on("iceStateChanged", state => {
+        link.ice = state;
+        if (state === "failed" || state === "closed") reconnect();
+        else checkStream();
+      });
       call.on("stream", stream => {
-        if (!context || calls.get(id) !== link || !stream.getAudioTracks().length) return;
-        clearTimeout(link.deadline);
+        if (!context || calls.get(id) !== link || !stream?.getAudioTracks().length || link.stream === stream) return;
+        link.events?.abort();
+        link.stream = stream;
+        link.events = new AbortController();
+        for (const track of stream.getAudioTracks()) for (const event of ["mute", "unmute", "ended"]) {
+          track.addEventListener(event, checkStream, {signal:link.events.signal});
+        }
         if (!link.audio) {
           link.audio = new Audio();
           link.audio.autoplay = true;
           link.audio.muted = true;
           link.audio.setAttribute("playsinline", "");
           link.audio.hidden = true;
-          for (const event of ["playing", "pause", "waiting", "ended"]) link.audio.addEventListener(event, reportListening);
+          for (const event of ["playing", "pause", "waiting", "loadeddata", "volumechange", "ended"]) {
+            link.audio.addEventListener(event, reportListening);
+          }
           document.body.append(link.audio);
         }
-        if (link.audio.srcObject !== stream) link.audio.srcObject = stream;
+        link.audio.srcObject = stream;
         refreshMute();
+        checkStream();
       });
       link.deadline = setTimeout(reconnect, 12000);
-      if (answering) call.answer(outgoing.stream);
+      if (answering) {
+        try {call.answer(outgoing.stream);} catch {reconnect();}
+      }
     }
     function schedule() {
       clearTimeout(retry);
-      if (context && !waiting && roster.some(p => transport.id() < p.id && !calls.has(p.id))) {
+      const ownId = transport.id();
+      if (context && !waiting && roster.some(p => p.id === ownId) && roster.some(p => ownId < p.id && !calls.has(p.id))) {
         retry = setTimeout(reconcile, 2800);
       }
+    }
+    function discardOffer(id) {
+      const offer = offers.get(id);
+      if (!offer) return;
+      offers.delete(id);
+      clearTimeout(offer.timer);
+      offer.call.close();
     }
     function reconcile() {
       if (!context) return;
       const ownId = transport.id();
       for (const id of calls.keys()) if (!roster.some(p => p.id === id)) removeCall(id);
       if (ownId && !waiting) {
-        for (const {id} of roster) {
-          if (ownId >= id || calls.has(id)) continue;
-          const call = transport.call(id, outgoing.stream);
-          if (call) attach(call, false);
+        for (const [id, offer] of offers) {
+          if (id >= ownId) discardOffer(id);
+          else if (roster.some(p => p.id === id)) {
+            offers.delete(id);
+            clearTimeout(offer.timer);
+            attach(offer.call, true);
+          }
+        }
+        if (roster.some(p => p.id === ownId)) {
+          for (const {id} of roster) {
+            if (ownId >= id || calls.has(id)) continue;
+            const call = transport.call(id, outgoing.stream);
+            if (call) attach(call, false);
+          }
         }
       }
       refreshMute();
@@ -98,15 +160,19 @@ const RoomVoice = (() => {
     }
     function receive(call) {
       const ownId = transport.id();
-      if (!context || waiting || !ownId || call.peer >= ownId || calls.has(call.peer) || !roster.some(p => p.id === call.peer)) {
+      const id = call.peer;
+      if (!context || waiting || !ownId || id >= ownId || calls.has(id) || offers.has(id)) {
         call.close();
         return;
       }
-      attach(call, true);
+      if (roster.some(p => p.id === id)) attach(call, true);
+      // The offer and the room's voice roster travel through different connections.
+      else if (offers.size < 24) offers.set(id, {call, timer:setTimeout(() => discardOffer(id), 3500)});
+      else call.close();
     }
     function resumeAudio() {
       if (context?.state === "suspended" || context?.state === "interrupted") context.resume().catch(() => {});
-      for (const link of calls.values()) if (link.audio) playRemote(link.audio);
+      for (const link of calls.values()) playRemote(link);
     }
     document.addEventListener("click", resumeAudio);
     document.addEventListener("visibilitychange", () => {if (!document.hidden) resumeAudio();});
@@ -125,9 +191,11 @@ const RoomVoice = (() => {
       releaseMic();
       const old = context;
       context = null;
+      for (const id of offers.keys()) discardOffer(id);
       for (const id of calls.keys()) removeCall(id);
       outgoing?.stream.getTracks().forEach(track => track.stop());
       outgoing = null;
+      reportListening();
       old?.close().catch(() => {});
     }
     function toggle() {
@@ -135,8 +203,8 @@ const RoomVoice = (() => {
       else {
         error = "";
         try {
-          const Audio = window.AudioContext || window.webkitAudioContext;
-          context = new Audio();
+          const Context = window.AudioContext || window.webkitAudioContext;
+          context = new Context();
           outgoing = context.createMediaStreamDestination();
           resumeAudio();
           reconcile();
@@ -188,11 +256,12 @@ const RoomVoice = (() => {
       reconcile();
     }
     return {
-      toggle, toggleMicrophone, update, receive, stop,
+      toggle, toggleMicrophone, resumeAudio, update, receive, stop,
       get active() {return Boolean(context);},
       get microphoneOn() {return wantsMic;},
       get microphoneReady() {return Boolean(microphone?.getAudioTracks().some(track => track.readyState === "live"));},
       get listening() {return listening;},
+      get playbackBlocked() {return playbackBlocked;},
       get forcedMute() {return ownSeat !== null && ownSeat === forcedSeat;},
       get error() {return error;}
     };

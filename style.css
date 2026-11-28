@@ -374,6 +374,7 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
   line-height: 1;
 }
 .voice-state.on { color: #a8f5cf; }
+.voice-state.pending { color: var(--gold); }
 .voice-glyph { position: relative; display: inline-block; width: 14px; height: 14px; }
 .voice-glyph.mic {
   background: currentColor;
@@ -400,7 +401,7 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
   box-shadow: 9px 0 currentColor;
 }
 .voice-state.on > .voice-glyph { filter: drop-shadow(0 0 3px #97f9c99c); }
-.voice-state:not(.on)::after {
+.voice-state.off::after, .voice-state.paused::after {
   content: "";
   position: absolute;
   top: 6px;

@@ -1127,14 +1127,14 @@
   }
   function voiceBadge(kind, status, detailed) {
     const descriptions = kind === "mic" ? {on:"Микрофон включён", off:"Микрофон выключен", paused:"Микрофон на паузе"}
-      : {on:"Слышит голосовой чат", off:"Голосовой чат не слышен", paused:"Голосовой чат на паузе"};
+      : {on:"Слышит голосовой чат", off:"Голосовой чат не слышен", pending:"Звук подключается", paused:"Голосовой чат на паузе"};
     const text = descriptions[status];
     return `<span class="voice-state ${kind}-state ${status}" role="img" aria-label="${text}" title="${text}">
       <span class="voice-glyph ${kind}" aria-hidden="true"></span>${detailed ? `<small>${text}</small>` : ""}</span>`;
   }
   function voiceBadges(peer, paused = false, detailed = false) {
     const mic = paused ? "paused" : peer?.mic ? "on" : "off";
-    const headphones = paused ? "paused" : peer?.listening ? "on" : "off";
+    const headphones = paused ? "paused" : peer?.listening ? "on" : peer?.joined ? "pending" : "off";
     return voiceBadge("mic", mic, detailed) + voiceBadge("headphones", headphones, detailed);
   }
   function paintWatchers() {
@@ -1151,7 +1151,7 @@
     for (const target of screen.querySelectorAll("[data-voice-seat]")) {
       const i = Number(target.dataset.voiceSeat);
       const peer = voiceRoster.find(peer => peer.seat === i);
-      const badges = voiceBadges(peer, state?.phase === "trump" && state.turn === i);
+      const badges = voiceBadges(peer && {...peer, joined:true}, state?.phase === "trump" && state.turn === i);
       if (target.dataset.status !== badges) {
         target.dataset.status = badges;
         target.innerHTML = badges;
@@ -1167,12 +1167,13 @@
   function paintVoice() {
     const panel = $("voiceControls");
     if (!panel) return;
-    const signature = JSON.stringify([voice.active, voice.microphoneOn, voice.microphoneReady, voice.forcedMute, voice.error]);
+    const signature = JSON.stringify([voice.active, voice.microphoneOn, voice.microphoneReady, voice.forcedMute, voice.playbackBlocked, voice.error]);
     if (panel.dataset.signature === signature) return;
     panel.dataset.signature = signature;
     panel.innerHTML = `<button id="voice" class="quiet" aria-label="${voice.active ? "Выйти из голосового чата" : "Голосовой чат"}"
       aria-pressed="${voice.active}">${voice.active ? "Выйти из голоса" : "Голос"}</button>
       ${voice.active ? `<button id="microphone" class="quiet" aria-pressed="${voice.microphoneReady && !voice.forcedMute}">${voice.forcedMute ? "Микрофон на паузе" : voice.microphoneOn ? "Микрофон вкл." : "Микрофон выкл."}</button>` : ""}
+      ${voice.active && voice.playbackBlocked && !voice.forcedMute ? button("voiceAudio", "Включить звук чата", "secondary") : ""}
       ${voice.forcedMute ? '<p class="voice-status" role="status">Микрофон и звук на паузе до выбора козыря.</p>' : ""}
       ${voice.error ? `<p class="voice-status notice" role="status">${esc(voice.error)}</p>` : ""}`;
     on("voice", () => {
@@ -1180,6 +1181,7 @@
       voice.toggle();
     });
     on("microphone", voice.toggleMicrophone);
+    on("voiceAudio", voice.resumeAudio);
   }
   function refreshVoice() {
     const chooser = state?.phase === "trump" ? state.turn : null;
@@ -1333,6 +1335,7 @@
         const previous = viewers.get(member.viewerId);
         viewers.set(member.viewerId, {
           name:member.name,
+          joined:previous?.joined === true || member.voice,
           mic:previous?.mic === true || member.voice && member.mic,
           listening:previous?.listening === true || member.voice && member.listening
         });
