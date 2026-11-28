@@ -1,6 +1,6 @@
 import Game from "../game.js";
 import {stickerImage, stickerLibrary} from "./stickers.mjs";
-import {createTournament, listTournamentHistory, listTournaments, manageTournament, readTournament} from "./tournaments.mjs";
+import {createTournament, listTournamentHistory, listTournamentLeaders, listTournaments, manageTournament, readTournament, settleTournament} from "./tournaments.mjs";
 import {roomTtl, serveRoom} from "./rooms.mjs";
 
 const encoder = new TextEncoder();
@@ -145,9 +145,13 @@ function getMatch(db, id) {
 async function matchUpdate(db, match, game) {
   const delay = game.phase === "roll-result" ? Game.diceResultDelay : trickDelay;
   const collectAt = timedPhase(game) ? (match.collect_at || Date.now() + delay) : 0;
-  if (match.winner === null && game.phase === "over" && idPattern.test(match.room)) game.finishedAt = Date.now();
+  const endsTournamentGame = match.winner === null && game.phase === "over" && idPattern.test(match.room);
+  if (endsTournamentGame) game.finishedAt = Date.now();
   const result = await db.prepare(`UPDATE ranked_matches SET game = ?, collect_at = ?, winner = ?, version = version + 1
     WHERE id = ? AND version = ?`).bind(JSON.stringify(game), collectAt, game.winningTeam, match.id, match.version).run();
+  if (result.meta.changes && endsTournamentGame) {
+    await settleTournament(db, match.room).catch(error => console.error("Tournament could not be updated", error.message));
+  }
   return result.meta.changes > 0;
 }
 
@@ -237,6 +241,7 @@ async function endpoint(request, env, path) {
     if (body.kind === "create" || body.kind === "join") await rateLimit(env.ROOM_LIMIT, "rooms:" + (request.headers.get("CF-Connecting-IP") || "unknown"));
     return serveRoom(db, serverRoom[1], body, identity, account);
   }
+  if (method === "GET" && path === "/tournaments/leaders") return listTournamentLeaders(db);
   if (method === "GET" && ["/tournaments", "/tournaments/history"].includes(path)) {
     const query = new URL(request.url).searchParams;
     const accountId = query.get("scope") === "mine" ? (await authorize(request, db)).id : null;

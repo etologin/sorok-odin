@@ -50,12 +50,16 @@
     if (!dialog.open) dialog.showModal();
   }
   on("closeModal", () => dialog.close());
-  function openLeaders() {
-    showModal('<h2>Рейтинг</h2><div id="leaderboard" role="status">Загружаем…</div>');
+  function openLeaders(tournament = false) {
+    showModal(`<h2>${tournament ? "Турнирный рейтинг" : "Рейтинг"}</h2><div id="leaderboard" role="status">Загружаем…</div>`);
     const content = $("leaderboard");
-    A.leaders().then(players => {
-      if (!players.length) {content.textContent = "Здесь появятся игроки после первой рейтинговой партии."; return;}
-      content.innerHTML = `<table class="scores leaderboard"><thead><tr><th>Место</th><th>Игрок</th><th>Рейтинг</th><th>Победы</th></tr></thead>
+    (tournament ? A.tournamentLeaders() : A.leaders()).then(players => {
+      if (!players.length) {
+        content.textContent = tournament ? "Здесь появятся игроки после первого турнира с распределением мест."
+          : "Здесь появятся игроки после первой рейтинговой партии.";
+        return;
+      }
+      content.innerHTML = `<table class="scores leaderboard"><thead><tr><th>Место</th><th>Игрок</th><th>${tournament ? "Очки" : "Рейтинг"}</th><th>${tournament ? "Титулы" : "Победы"}</th></tr></thead>
         <tbody>${players.map((player, i) => `<tr${player.login === A.profile?.login ? ' class="my-rating"' : ""}><td>${i+1}</td>
         <td>${esc(player.login)}</td><td>${player.rating}</td><td>${player.wins}</td></tr>`).join("")}</tbody></table>`;
     }).catch(error => {content.textContent = error.message;});
@@ -186,9 +190,15 @@
       <p>Парная карточная игра до 41 очка. Собери друзей за одним столом.</p>
       <div class="actions">${button("friends","Играть с друзьями")}${button("practice","Сыграть с ботами","secondary")}${A.enabled ? button("tournaments","Турниры","secondary") + button("leaders","Рейтинг игроков","quiet") : ""}</div>
       </div><div class="art" aria-hidden="true"><div class="orbit"></div>${card("s13","hero-card back")}${card("h14","hero-card front")}</div></section>`;
-    on("practice", () => {mode = "solo"; players = [nickname || "Игрок", null, null, null]; seatAvatars[0] = profileAvatar; start();});
+    on("practice", () => {
+      if (A.enabled) {createServerTable(true); return;}
+      mode = "solo";
+      players = [nickname || "Игрок", null, null, null];
+      seatAvatars[0] = profileAvatar;
+      start();
+    });
     on("friends", () => setup());
-    on("leaders", openLeaders);
+    on("leaders", () => openLeaders());
     on("tournaments", () => showTournaments());
     if (message) showModal(`<h2>Комната закрыта</h2><p>${esc(message)}</p>`);
   }
@@ -216,7 +226,9 @@
     clean();
     forgetSession();
     mode = "tournaments";
-    tournamentView = TournamentUI.open(screen, id, {escape:esc, back:home, signIn:() => openAccount(), enter:enterTournamentGame});
+    tournamentView = TournamentUI.open(screen, id, {
+      escape:esc, back:home, signIn:() => openAccount(), enter:enterTournamentGame, leaders:() => openLeaders(true)
+    });
   }
   function enterTournamentGame(tournament, match, watch) {
     clean();
@@ -481,10 +493,10 @@
     try {localStorage.setItem("41-name", nickname);} catch {}
     const previous = readSession();
     if (server) {
-      const code = host ? String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000) : selectedRoom;
-      const token = !host && previous?.mode === "server" && previous.room === code && validToken(previous.identity?.token)
+      if (host) {createServerTable(); return;}
+      const token = previous?.mode === "server" && previous.room === code && validToken(previous.identity?.token)
         ? previous.identity.token : crypto.randomUUID();
-      startServerRoom(code, {token, name:nickname, watch:spectator, avatar:profileAvatar, viewer:viewerId(code)}, host, host);
+      startServerRoom(code, {token, name:nickname, watch:spectator, avatar:profileAvatar, viewer:viewerId(code)}, false, false);
       return;
     }
     const sameSession = !host && previous?.mode === "guest" && previous.room === code
@@ -494,6 +506,11 @@
     const identity = host ? null : {name:nickname, token:sameSession ? previous.identity.token : crypto.randomUUID(),
       spectator, watchOnly:spectator, avatar:avatarId(profileAvatar)};
     startNetwork(host, identity, sameSession && previous.ready !== false);
+  }
+  function createServerTable(startWithBots = false) {
+    const code = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
+    startServerRoom(code, {token:crypto.randomUUID(), name:nickname || "Игрок", watch:false,
+      avatar:profileAvatar, viewer:viewerId(code), startWithBots}, true, true);
   }
   function startServerRoom(code, identity, owner, create) {
     clearInterval(directoryTimer);
@@ -1631,7 +1648,7 @@
       detail = g.phase === "redeal" ? "Общая стоимость ставок меньше 11." : "Результаты игроков в таблице счёта.";
       if (ranked) {
         if (g.phase === "over") {
-          detail = "Рейтинг обновлён.";
+          detail = mode === "tournament" ? "Результат учтён в серии. Турнирные очки начисляются после определения всех мест." : "Рейтинг обновлён.";
           if (managesTable()) choices = button("advance", "К рассадке");
           if (mode === "tournament") choices = button("advance", "К сетке турнира");
         } else if (seat !== null) choices = button("advance", "Следующая раздача");
@@ -1639,7 +1656,9 @@
       else if (mode !== "guest") choices = button("advance", g.phase === "over" ? (mode === "host" ? "К рассадке" : "Новая партия") : "Следующая раздача");
       else detail += " Продолжает ведущий.";
     }
-    if (playingPhase(g) && !players[g.turn] && !isBot(g.turn, g)) {
+    if (playingPhase(g) && ranked && serverInfo?.online[g.turn] === false && g.turn !== seat) {
+      detail = `Ждём, пока ${displayName(g.turn)} вернётся. Ход сохранён.`;
+    } else if (playingPhase(g) && !players[g.turn] && !isBot(g.turn, g)) {
       detail = ranked || botsEnabled && (awayUntil[g.turn] || 0) > Date.now()
         ? "Ждём, пока игрок вернётся." : "Ход продолжит игрок, который займёт это место.";
     }

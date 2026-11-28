@@ -7,7 +7,7 @@ const TournamentUI = (() => {
   const historyDate = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", year:"numeric"});
   const scopeKey = "41-tournament-scope";
 
-  function open(root, startId, {escape, back, signIn, enter}) {
+  function open(root, startId, {escape, back, signIn, enter, leaders}) {
     let id = startId, data, last = "", running = false, closed = false, notice = "", readError = false, reading = false, generation = 0, draftId;
     let history = false, mine = false;
     try {mine = localStorage.getItem(scopeKey) === "mine";} catch {}
@@ -17,7 +17,8 @@ const TournamentUI = (() => {
       <nav class="tournament-nav" aria-label="Турниры"><div class="actions">
         <div class="actions" role="group" aria-label="Разделы турниров">
           <button type="button" class="chip" data-tour="current" aria-pressed="true">Текущие</button>
-          <button type="button" class="chip" data-tour="history" aria-pressed="false">История</button></div>
+          <button type="button" class="chip" data-tour="history" aria-pressed="false">История</button>
+          <button type="button" class="quiet" data-tour="leaders">Турнирный рейтинг</button></div>
         <div class="actions" role="group" aria-label="Фильтр турниров">
           <button type="button" class="chip" data-tour="all" aria-pressed="true">Общие</button>
           <button type="button" class="chip" data-tour="mine" aria-pressed="false">Мои</button></div></div></nav>
@@ -32,7 +33,10 @@ const TournamentUI = (() => {
     function bracket(event) {
       const team = id => event.teams.find(pair => pair.id === id);
       const names = id => team(id)?.players.join(" и ") || "—";
-      const champion = event.champion ? `<p class="tournament-champion">Победители <strong>${escape(names(event.champion))}</strong></p>` : "";
+      const standings = event.placements?.length ? `<section class="tournament-series"><h3>Итоговые места</h3>
+        <ol class="members">${event.placements.map(({team, points}, index) => `<li>
+          <span>${index + 1}. ${escape(names(team))}</span><strong>+${points} каждому</strong></li>`).join("")}</ol></section>`
+        : event.champion ? `<p class="tournament-champion">Победители <strong>${escape(names(event.champion))}</strong></p>` : "";
       const series = event.series.map(pair => {
         const playing = pair.games.at(-1);
         const canPlay = pair.teams.includes(event.myTeam);
@@ -46,7 +50,7 @@ const TournamentUI = (() => {
               <button class="quiet" data-match="${playing.id}" data-watch="true" type="button">Смотреть</button></div>`}</article>`;
       });
       if (series.length === 2) series.push('<article class="tournament-series"><h3>Финал</h3><p class="muted">Ждём победителей полуфиналов.</p></article>');
-      return champion + `<div class="tournament-grid">${series.join("")}</div>`;
+      return standings + `<div class="tournament-grid">${series.join("")}</div>`;
     }
 
     function registration(event) {
@@ -209,6 +213,7 @@ const TournamentUI = (() => {
       if (!control) return;
       const action = control.dataset.tour;
       if (action === "back") back();
+      else if (action === "leaders") leaders();
       else if (action === "list") navigate(null);
       else if (action === "current" || action === "history") {
         history = action === "history";

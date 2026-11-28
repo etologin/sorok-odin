@@ -104,10 +104,14 @@ export async function serveRoom(db, code, body, key, account) {
     const now = Date.now(), member = memberOf(body, account, now);
     const data = {owner:key, seats:[key,null,null,null], members:{[key]:member}, seating:"random", bots:true,
       revision:0, due:0, chat:[], game:null, match:null, reseating:false, swap:null, preview:null};
+    if (body.startWithBots === true) {
+      data.game = Game.startDice();
+      touch(data, now);
+    }
     await db.prepare("DELETE FROM server_rooms WHERE updated_at <= ?").bind(now - roomTtl).run();
     const stored = await db.prepare(`INSERT INTO server_rooms(room,host,seated,phase,updated_at,state)
-      SELECT ?,?,1,'lobby',?,? WHERE NOT EXISTS (SELECT 1 FROM public_tables WHERE room=? AND updated_at>?)
-      ON CONFLICT(room) DO NOTHING`).bind(code, member.name, now, JSON.stringify(data), code, now - roomTtl).run();
+      SELECT ?,?,1,?,?,? WHERE NOT EXISTS (SELECT 1 FROM public_tables WHERE room=? AND updated_at>?)
+      ON CONFLICT(room) DO NOTHING`).bind(code, member.name, phase(data), now, JSON.stringify(data), code, now - roomTtl).run();
     if (stored.meta.changes) return view(data, key, now);
     const existing = await read(db, code);
     if (existing && JSON.parse(existing.state).owner === key) return view(JSON.parse(existing.state), key, now);

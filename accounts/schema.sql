@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS ranked_matches (
 CREATE TRIGGER IF NOT EXISTS apply_ranked_result
 AFTER UPDATE OF winner ON ranked_matches
 WHEN OLD.winner IS NULL AND NEW.winner IS NOT NULL
+  AND NEW.room GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]'
 BEGIN
   UPDATE accounts
   SET rating = rating + 25, wins = wins + 1
@@ -101,3 +102,11 @@ CREATE TABLE IF NOT EXISTS tournaments (
 );
 
 CREATE INDEX IF NOT EXISTS tournament_list ON tournaments (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS tournament_awards (
+  tournament_id TEXT NOT NULL REFERENCES tournaments(id),
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  place INTEGER NOT NULL CHECK (place BETWEEN 1 AND 4),
+  points INTEGER NOT NULL,
+  PRIMARY KEY (tournament_id, account_id)
+);
