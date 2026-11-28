@@ -2,20 +2,26 @@
 const RoomNetwork = (() => {
   const prefix = "sorok-odin-etologin-v2-";
   const dialTimeout = 12000;
+  const relayDialTimeout = 16500;
   const heartbeatInterval = 4500;
   const heartbeatTimeout = 45000;
+  const probeTimeout = 9000;
   const directServers = [
     {urls: "stun:stun.l.google.com:19302"},
     {urls: "stun:stun.cloudflare.com:3478"}
   ];
   const iceConfig = {iceServers: directServers};
+  const tcpRelayConfig = {iceServers:[], iceTransportPolicy:"relay"};
   const relayEndpoint = document.querySelector('meta[name="turn-endpoint"]')?.content.trim();
   let relayExpiresAt = 0, refreshAfter = 0, relayRequest;
 
   async function prepareIce() {
     if (!relayEndpoint) return;
     const now = Date.now();
-    if (now >= relayExpiresAt) iceConfig.iceServers = directServers;
+    if (now >= relayExpiresAt) {
+      iceConfig.iceServers = directServers;
+      tcpRelayConfig.iceServers = [];
+    }
     if (now < refreshAfter) return;
     relayRequest ??= (async () => {
       const controller = new AbortController();
@@ -24,7 +30,10 @@ const RoomNetwork = (() => {
         const response = await fetch(relayEndpoint, {
           method:"POST", credentials:"omit", cache:"no-store", signal:controller.signal
         });
-        if (!response.ok) throw new Error("TURN service unavailable");
+        if (!response.ok) {
+          refreshAfter = Date.now() + (response.status === 429 ? 30000 : 10000);
+          return;
+        }
         const {iceServers, expiresIn} = await response.json();
         const relay = iceServers.flatMap(server => {
           const urls = [server?.urls].flat().filter(url => typeof url === "string" && /^turns?:/.test(url));
@@ -37,9 +46,12 @@ const RoomNetwork = (() => {
         relayExpiresAt = Date.now() + lifetime;
         refreshAfter = relayExpiresAt - Math.min(10 * 60 * 1000, lifetime / 10);
         iceConfig.iceServers = [...directServers, ...relay];
+        tcpRelayConfig.iceServers = relay.map(server => ({...server,
+          urls:server.urls.filter(url => /^turns:/.test(url) || /[?&]transport=tcp(?:&|$)/.test(url))
+        })).filter(server => server.urls.length);
       } catch {
         // Keep valid credentials during an issuer outage, or use direct connection.
-        refreshAfter = Date.now() + 30000;
+        refreshAfter = Date.now() + (Date.now() < relayExpiresAt ? 30000 : 10000);
       } finally {
         clearTimeout(timeout);
       }
@@ -47,8 +59,8 @@ const RoomNetwork = (() => {
     await relayRequest;
     relayRequest = null;
   }
-  function makePeer(id) {
-    return new window.Peer(id, {secure: true, config:iceConfig});
+  function makePeer(id, useRelay = false) {
+    return new window.Peer(id, {secure: true, config:useRelay ? tcpRelayConfig : iceConfig});
   }
 
   // Data channels can remain marked open after a phone loses its network.
@@ -85,6 +97,10 @@ const RoomNetwork = (() => {
     });
     connection.on("error", lost);
     connection.on("close", lost);
+    connection.on("iceStateChanged", state => {
+      if (state === "disconnected" && !document.hidden) probe();
+      else if (state === "connected" || state === "completed") clearTimeout(probeTimer);
+    });
     timer = setInterval(() => {
       if (!document.hidden && Date.now() - lastSeen > heartbeatTimeout) lost();
       else send({kind: "ping"});
@@ -92,33 +108,54 @@ const RoomNetwork = (() => {
     function probe() {
       if (!send({kind:"ping"})) {lost(); return;}
       clearTimeout(probeTimer);
-      probeTimer = setTimeout(() => {if (!document.hidden) lost();}, 5500);
+      probeTimer = setTimeout(() => {if (!document.hidden) lost();}, probeTimeout);
     }
     return {send, stop, probe};
   }
 
   function host(code, events, returning) {
-    let peer, peerId, retry, deadline, opened = false, opening = false, stopped = false;
+    let peer, peerId, retry, deadline, handshake, opened = false, opening = false, stopped = false, recovering = false;
     const transient = ["network", "server-error", "socket-error", "socket-closed"];
-    function ready(id) {
+    function ready(current, id) {
+      if (stopped || peer !== current) return;
       clearTimeout(deadline);
       clearTimeout(retry);
+      clearTimeout(handshake);
+      deadline = retry = handshake = null;
       opened = true;
+      recovering = false;
       peerId = id;
       events.ready();
     }
-    function signalLost() {
-      if ((!opened && !returning) || stopped || retry || !peer) return;
-      events.status("Связь с сервером комнат восстанавливается…");
+    function watchHandshake(current) {
+      clearTimeout(handshake);
+      handshake = setTimeout(() => {
+        if (stopped || peer !== current || current.open) return;
+        if (opened && !current.destroyed) current.disconnect();
+        else current.destroy();
+        signalLost(current);
+      }, dialTimeout);
+    }
+    function signalLost(current = peer) {
+      if (stopped || !current || peer !== current || retry) return;
+      if ((opened || returning) && !recovering) {
+        recovering = true;
+        events.status("Связь с сервером комнат восстанавливается…");
+      }
       retry = setTimeout(() => {
         retry = null;
-        if (stopped) return;
-        if (peer.destroyed) open();
-        else if (peer.disconnected) {
-          peer.reconnect();
-          signalLost();
+        if (stopped || peer !== current) return;
+        if (current.destroyed) open();
+        else if (current.disconnected) {
+          try {
+            watchHandshake(current);
+            current.reconnect();
+          } catch {
+            current.destroy();
+            signalLost(current);
+          }
         }
-      }, 2500);
+      }, 1700);
     }
     async function open() {
       if (opening || stopped) return;
@@ -130,8 +167,11 @@ const RoomNetwork = (() => {
       try {current = makePeer(prefix + code);}
       catch {events.fail("Не удалось запустить сетевую игру. Открой сайт в браузере."); return;}
       peer = current;
-      if (!opened && !deadline) deadline = setTimeout(() => events.fail("Сервер комнат не ответил. Попробуй ещё раз."), dialTimeout);
-      current.on("open", ready);
+      if (!opened && !returning && !deadline) {
+        deadline = setTimeout(() => events.fail("Сервер комнат не ответил. Попробуй ещё раз."), dialTimeout * 2 + 3000);
+      }
+      watchHandshake(current);
+      current.on("open", id => ready(current, id));
       current.on("call", connection => events.call(connection));
       current.on("connection", conn => {
         if (stopped || peer !== current) {conn.close(); return;}
@@ -140,14 +180,15 @@ const RoomNetwork = (() => {
           else events.accept(conn);
         });
       });
-      current.on("disconnected", signalLost);
+      current.on("disconnected", () => signalLost(current));
+      current.on("close", () => signalLost(current));
       current.on("error", error => {
         if (stopped || peer !== current) return;
         if (error.type === "unavailable-id") {
-          if (returning || opened) signalLost();
+          if (returning || opened) signalLost(current);
           else events.fail("Код комнаты уже занят. Создай комнату ещё раз.");
         } else if (transient.includes(error.type)) {
-          signalLost();
+          signalLost(current);
         } else if (!opened) events.fail("Не удалось открыть комнату. Проверь интернет и попробуй снова.");
       });
     }
@@ -162,6 +203,7 @@ const RoomNetwork = (() => {
     window.addEventListener("online", wake);
     return {
       get id() {return peerId;},
+      get reachable() {return peer?.open === true;},
       call: (id, stream) => peer?.open ? peer.call(id, stream) : null,
       stop() {
         stopped = true;
@@ -169,6 +211,7 @@ const RoomNetwork = (() => {
         window.removeEventListener("online", wake);
         clearTimeout(retry);
         clearTimeout(deadline);
+        clearTimeout(handshake);
         clearInterval(refresh);
         peer?.destroy();
       }
@@ -176,13 +219,17 @@ const RoomNetwork = (() => {
   }
 
   function guest(code, identity, events, returning) {
-    let peer, peerId, link, deadline, retry, failures = 0, opening = false, stopped = false;
-    let joined = returning;
+    let peer, peerId, link, deadline, retry, signalRetry, failures = 0, opening = false, stopped = false;
+    let joined = returning, checkingTable = false;
     let resync = false, request = 0, pending, requestTimer;
     function wake() {
       if (document.hidden || stopped) return;
       prepareIce();
-      if (link) {link.probe(); return;}
+      if (link) {
+        link.probe();
+        if (peer?.disconnected) reconnectSignal(peer);
+        return;
+      }
       if (!peer) {
         clearTimeout(retry);
         open();
@@ -191,6 +238,8 @@ const RoomNetwork = (() => {
     function closeAttempt() {
       clearTimeout(deadline);
       clearTimeout(requestTimer);
+      clearTimeout(signalRetry);
+      signalRetry = null;
       deadline = null;
       pending = null;
       const old = peer;
@@ -201,34 +250,63 @@ const RoomNetwork = (() => {
       old?.destroy();
     }
     function failed(current, reason) {
-      if (stopped || current !== peer) return;
+      if (stopped || !current || current !== peer) return;
       closeAttempt();
-      if (++failures >= 2 && !joined) {events.fail(reason); return;}
+      if (++failures >= 3 && !joined) {
+        if (!events.wait) {events.fail(reason); return;}
+        checkingTable = true;
+        events.wait().then(available => {
+          checkingTable = false;
+          if (stopped) return;
+          if (available) retry = setTimeout(open, Math.min(12000, 3000 + failures * 750));
+          else events.fail(reason);
+        }).catch(() => {
+          checkingTable = false;
+          if (!stopped) events.fail(reason);
+        });
+        return;
+      }
       events.status(joined ? "Восстанавливаем связь с комнатой…" : "Пробуем подключиться снова…");
       retry = setTimeout(open, Math.min(10000, failures * 1000));
     }
+    function reconnectSignal(current) {
+      if (signalRetry || stopped || current !== peer) return;
+      signalRetry = setTimeout(() => {
+        signalRetry = null;
+        if (stopped || current !== peer || !current.disconnected || current.destroyed) return;
+        try {current.reconnect();} catch {}
+      }, 1700);
+    }
     async function open() {
-      if (opening || stopped) return;
+      if (opening || stopped || peer || checkingTable) return;
       opening = true;
       await prepareIce();
       opening = false;
       if (stopped) return;
+      const useRelay = failures % 3 === 1 && tcpRelayConfig.iceServers.length > 0;
+      if (useRelay) events.status(joined ? "Возвращаемся за стол через ретранслятор…" : "Подключаемся через ретранслятор…");
       let current;
-      try {current = makePeer();}
+      try {current = makePeer(undefined, useRelay);}
       catch {events.fail("Не удалось запустить сетевую игру. Открой сайт в браузере."); return;}
       peer = current;
       current.on("call", connection => events.call(connection));
-      const timedOut = "Стол не ответил. Проверь, что ведущий в комнате, и попробуй другую сеть.";
-      deadline = setTimeout(() => failed(current, timedOut), dialTimeout);
+      const timedOut = "Стол не ответил. Проверь, что ведущий в комнате, и попробуй подключиться снова.";
+      deadline = setTimeout(() => failed(current, timedOut), useRelay ? relayDialTimeout : dialTimeout);
+      current.on("disconnected", () => {
+        if (link) reconnectSignal(current);
+        else failed(current, timedOut);
+      });
+      current.on("close", () => failed(current, timedOut));
       current.on("error", error => {
         if (link && ["network", "server-error", "socket-error", "socket-closed", "peer-unavailable", "webrtc"].includes(error.type)) return;
         failed(current, error.type === "peer-unavailable"
-          ? "Комната недоступна. Проверь код и попроси ведущего открыть стол."
+          ? "Ведущий пока недоступен. Попробуй подключиться снова."
           : timedOut);
       });
       current.on("open", id => {
         if (current !== peer) return;
         peerId = id;
+        if (link) return;
         const conn = current.connect(prefix + code, {reliable: true, serialization: "json", metadata: identity});
         if (!conn) {failed(current, timedOut); return;}
         conn.on("error", () => {if (!link) failed(current, timedOut);});

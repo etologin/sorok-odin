@@ -9,7 +9,8 @@ const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const tokenPattern = /^[0-9a-f]{64}$/;
 const day = 24 * 60 * 60 * 1000;
 const trickDelay = 1300;
-const tableTtl = 3 * 60 * 1000;
+const tableTtl = 30 * 60 * 1000;
+const tableOnlineWindow = 75 * 1000;
 
 class ApiError extends Error {
   constructor(status, message) {
@@ -264,9 +265,19 @@ async function endpoint(request, env, path) {
   if (method === "POST" && path === "/register") return credentials(request, db, env, true);
   if (method === "POST" && path === "/login") return credentials(request, db, env, false);
   if (method === "GET" && path === "/tables") {
-    const {results} = await db.prepare(`SELECT room, host, seated, phase FROM public_tables WHERE updated_at > ?
-      ORDER BY CASE phase WHEN 'lobby' THEN 0 ELSE 1 END, updated_at DESC LIMIT 50`).bind(Date.now() - tableTtl).all();
+    const now = Date.now();
+    const {results} = await db.prepare(`SELECT room, host, seated, phase, updated_at <= ? AS away FROM public_tables WHERE updated_at > ?
+      ORDER BY away, CASE phase WHEN 'lobby' THEN 0 ELSE 1 END, updated_at DESC LIMIT 50`)
+      .bind(now - tableOnlineWindow, now - tableTtl).all();
     return {tables:results};
+  }
+  const publicRoom = path.match(/^\/tables\/(\d{6})$/);
+  if (method === "GET" && publicRoom) {
+    const now = Date.now();
+    const table = await db.prepare(`SELECT room, host, seated, phase, updated_at <= ? AS away FROM public_tables
+      WHERE room = ? AND updated_at > ?`).bind(now - tableOnlineWindow, publicRoom[1], now - tableTtl).first();
+    if (!table) throw new ApiError(404, "Стол уже закрыт или истёк срок ожидания.");
+    return {table};
   }
   if (method === "POST" && (path === "/tables" || path === "/tables/close")) {
     return updateTable(db, env, request, path.endsWith("/close"));

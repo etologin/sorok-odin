@@ -25,7 +25,7 @@ const RoomAccounts = (() => {
     try {
       const response = await fetch(service + path, {
         method:options.method ?? (body === undefined ? "GET" : "POST"), headers, body:file ? body : JSON.stringify(body),
-        credentials:"omit", cache:"no-store", signal:controller.signal
+        credentials:"omit", cache:"no-store", signal:controller.signal, keepalive:options.keepalive
       });
       const payload = await response.json().catch(() => null);
       if (response.ok && payload) return payload;
@@ -91,7 +91,8 @@ const RoomAccounts = (() => {
     },
     removeSticker(id) {return call("/stickers/" + id, undefined, true, {method:"DELETE"});},
     async tables() {return (await call("/tables", undefined, false)).tables;},
-    publishTable(body) {return call("/tables", body, false);},
+    async table(room) {return (await call("/tables/" + room, undefined, false)).table;},
+    publishTable(body) {return call("/tables", body, false, {keepalive:true});},
     closeTable(room, key) {return call("/tables/close", {room, key}, false);},
     async ticket(room) {return (await call("/ticket", {room})).ticket;},
     createMatch(body) {return call("/matches", body);},
