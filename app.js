@@ -82,8 +82,10 @@
         <div><dt>Рейтинг</dt><dd>${profile.rating}</dd></div><div><dt>Победы</dt><dd>${profile.wins}</dd></div>
         <div><dt>Поражения</dt><dd>${profile.losses}</dd></div>${profile.place ? `<div><dt>Место</dt><dd>${profile.place}</dd></div>` : ""}</dl>
         <div class="actions">${button("profileLeaders", "Рейтинг игроков", "secondary")}
+          ${button("profileStickers", "Мой набор стикеров", "secondary")}
           ${playing ? "" : button("signOut", "Выйти из аккаунта", "quiet")}</div><p class="notice" id="accountError" role="status"></p>`);
       on("profileLeaders", openLeaders);
+      on("profileStickers", () => openStickers("personal"));
       on("signOut", async () => {
         const status = $("accountError");
         $("signOut").disabled = true;
@@ -947,11 +949,18 @@
           : state?.turn === member.seat && key === message.key;
         if (valid) setCardPreview(message.key, message.raised);
       }
-      else if (message.kind === "chat" || message.kind === "reaction") {
+      else if (message.kind === "chat" || message.kind === "reaction" || message.kind === "sticker") {
         if (Date.now() - member.lastChat < 650) return;
-        const reaction = message.kind === "reaction";
-        if (reaction && (member.seat === null || !reactions.has(message.text))) return;
-        if (addChat(member.name, member.seat, message.text, reaction)) member.lastChat = Date.now();
+        const reaction = message.kind !== "chat";
+        if (reaction && member.seat === null) return;
+        let text = message.text, sticker;
+        if (message.kind === "reaction" && !reactions.has(text)) return;
+        if (message.kind === "sticker") {
+          if (!TableStickers.valid(message.id)) return;
+          sticker = message.id;
+          text = TableStickers.label(sticker);
+        }
+        if (addChat(member.name, member.seat, text, reaction, sticker)) member.lastChat = Date.now();
       } else if (message.kind === "choose-seat") {
         requestSeat(message.seat, member, token);
         sendRoom(member, message.request);
@@ -1003,9 +1012,9 @@
       `<li><strong>${esc(name)}</strong> ${esc(text)}</li>`).join("") : "<li>Пока сообщений нет.</li>";
     if (atBottom) feed.scrollTop = feed.scrollHeight;
   }
-  function addChat(name, from, text, reaction = false) {
+  function addChat(name, from, text, reaction = false, sticker) {
     if (typeof text !== "string" || !text.trim()) return false;
-    chat = [...chat.slice(-39), {name, seat:from, text:text.trim().slice(0, 240), time:Date.now(), reaction}];
+    chat = [...chat.slice(-39), {name, seat:from, text:text.trim().slice(0, 240), time:Date.now(), reaction, sticker}];
     broadcast(false);
     return true;
   }
@@ -1028,17 +1037,26 @@
       const signature = JSON.stringify(list);
       if (rail.dataset.reactions !== signature) {
         rail.dataset.reactions = signature;
-        rail.innerHTML = list.map(entry => `<span class="reaction-item"><span class="reaction-emoji" data-emoji="${esc(entry.text)}" aria-label="${esc(reactions.get(entry.text) || "Эмоция")}">${esc(entry.text)}</span>
-          <small>${esc(entry.name)}</small></span>`).join("");
+        rail.innerHTML = list.map(entry => {
+          const art = TableStickers.valid(entry.sticker)
+            ? `<span class="table-sticker" role="img" aria-label="${esc(TableStickers.label(entry.sticker))}">${TableStickers.art(entry.sticker)}</span>`
+            : `<span class="reaction-emoji" data-emoji="${esc(entry.text)}" aria-label="${esc(reactions.get(entry.text) || "Эмоция")}">${esc(entry.text)}</span>`;
+          return `<span class="reaction-item">${art}<small>${esc(entry.name)}</small></span>`;
+        }).join("");
       }
     }
     if (latest.size) speechTimer = setTimeout(updateSpeech, Math.max(25, Math.min(...[...latest.values()].map(e => expires(e) - now))));
-    function expires(entry) {return entry.time + (entry.reaction ? 3000 : 5000);}
+    function expires(entry) {return entry.time + (entry.sticker ? 6000 : entry.reaction ? 3000 : 5000);}
   }
-  function sendReaction(text) {
-    if (seat === null || waitingForState) return;
-    if (mode === "guest") network.send({kind:"reaction", text});
-    else if (Date.now() - (chat.at(-1)?.seat === seat ? chat.at(-1).time : 0) > 650) addChat(players[seat], seat, text, true);
+  function sendReaction(text, sticker) {
+    if (seat === null || waitingForState || !state) return false;
+    if (mode === "guest") return network?.send(sticker ? {kind:"sticker", id:sticker} : {kind:"reaction", text});
+    const last = chat.findLast(entry => entry.seat === seat && entry.reaction);
+    return Date.now() - (last?.time ?? 0) > 650 && addChat(players[seat], seat, text, true, sticker);
+  }
+  function openStickers(pane = "common") {
+    const send = room && seat !== null && state ? id => sendReaction(TableStickers.label(id), id) : null;
+    TableStickers.open({present:showModal, signIn:() => openAccount(), send, escape:esc, pane});
   }
   function openChat() {
     showModal(`<h2>Чат комнаты</h2><ul class="chat-feed" id="chatFeed" role="log"></ul>
@@ -1489,7 +1507,7 @@
       <div id="speech" class="speech-layer" aria-hidden="true"></div></div>
       ${room ? `<div class="table-reactions" id="tableReactions" aria-live="polite"></div><div class="game-social">
         ${seat !== null ? `<div class="quick-reactions" role="group" aria-label="Быстрые эмоции">${[...reactions].map(([text, label]) =>
-          `<button data-reaction="${text}" aria-label="${label}" class="quiet">${text}</button>`).join("")}</div>` : ""}${voicePanel()}</div>` : ""}
+          `<button data-reaction="${text}" aria-label="${label}" class="quiet">${text}</button>`).join("")}${button("stickers", "Стикеры", "quiet")}</div>` : ""}${voicePanel()}</div>` : ""}
       <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>${["result","over"].includes(g.phase) ? scoreTable() : ""}${hand}</section>`;
     on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}<div class="score-history">${scoreHistory()}</div>
       ${mode === "guest" && room ? button("syncGame", "Обновить стол", "quiet") : ""}`));
@@ -1510,6 +1528,7 @@
     });
     wireRoomButtons();
     paintLiveRoom();
+    on("stickers", () => openStickers());
     screen.querySelectorAll("[data-reaction]").forEach(control => control.onclick = () => sendReaction(control.dataset.reaction));
     wireDecision(g);
     selectCard(selectedCard);

@@ -1,4 +1,5 @@
 import Game from "../game.js";
+import {stickerImage, stickerLibrary} from "./stickers.mjs";
 
 const encoder = new TextEncoder();
 const loginPattern = /^[a-zа-яё0-9_-]{3,16}$/iu;
@@ -222,6 +223,15 @@ async function updateTable(db, env, request, close) {
 async function endpoint(request, env, path) {
   const db = env.DB;
   const {method} = request;
+  const stickerRoute = path.match(/^\/stickers(?:\/([0-9a-f-]+)(\/image)?)?$/);
+  if (stickerRoute && (!stickerRoute[1] || idPattern.test(stickerRoute[1]))) {
+    const [, id, image] = stickerRoute;
+    if (image && method === "GET") return stickerImage(db, id);
+    if (image) throw new ApiError(404, "Стикер не найден.");
+    const account = await authorize(request, db);
+    if (method === "POST") await rateLimit(env.ROOM_LIMIT, "sticker:" + account.id);
+    return stickerLibrary(request, db, account.id, id);
+  }
   if (method === "POST" && path === "/register") return credentials(request, db, env, true);
   if (method === "POST" && path === "/login") return credentials(request, db, env, false);
   if (method === "GET" && path === "/tables") {
@@ -282,14 +292,21 @@ export default {
     if (origin !== env.GAME_ORIGIN) return new Response(null, {status:403});
     const headers = {
       "Access-Control-Allow-Origin": origin,
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
       "Access-Control-Allow-Headers": "Authorization, Content-Type",
       "Cache-Control": "no-store",
       "Vary": "Origin"
     };
     if (request.method === "OPTIONS") return new Response(null, {status:204, headers});
     try {
-      return Response.json(await endpoint(request, env, new URL(request.url).pathname), {headers});
+      const result = await endpoint(request, env, new URL(request.url).pathname);
+      if (result instanceof Response) {
+        for (const [name, value] of Object.entries(headers)) {
+          if (!result.headers.has(name)) result.headers.set(name, value);
+        }
+        return result;
+      }
+      return Response.json(result, {headers});
     } catch (error) {
       if (error instanceof ApiError) return Response.json({error:error.message}, {status:error.status, headers});
       console.error("Account service request failed", error.message);

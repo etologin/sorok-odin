@@ -2,6 +2,7 @@
 const RoomAccounts = (() => {
   const service = document.querySelector('meta[name="accounts-endpoint"]')?.content.trim();
   const key = "41-account-session";
+  const isStickerId = id => typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
   let profile = null, token;
   try {token = localStorage.getItem(key);} catch {}
 
@@ -13,16 +14,17 @@ const RoomAccounts = (() => {
     } catch {}
   }
 
-  async function call(path, body, authenticated = true) {
+  async function call(path, body, authenticated = true, options = {}) {
     if (!service) throw new Error("Аккаунты пока недоступны.");
     const headers = {};
     if (authenticated && token) headers.Authorization = "Bearer " + token;
-    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const file = body instanceof Blob;
+    if (body !== undefined) headers["Content-Type"] = file ? "application/octet-stream" : "application/json";
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
+    const timeout = setTimeout(() => controller.abort(), options.timeout ?? 8000);
     try {
       const response = await fetch(service + path, {
-        method:body === undefined ? "GET" : "POST", headers, body:JSON.stringify(body),
+        method:options.method ?? (body === undefined ? "GET" : "POST"), headers, body:file ? body : JSON.stringify(body),
         credentials:"omit", cache:"no-store", signal:controller.signal
       });
       const payload = await response.json().catch(() => null);
@@ -67,6 +69,14 @@ const RoomAccounts = (() => {
       profile = null;
     },
     async leaders() {return (await call("/leaders", undefined, false)).players;},
+    isStickerId,
+    stickerUrl(id) {return service && isStickerId(id) ? service + "/stickers/" + id + "/image" : "";},
+    async stickers() {return (await call("/stickers")).stickers;},
+    async saveSticker(file) {
+      const name = file.name.replace(/\.[^.]+$/, "").slice(0,32);
+      return (await call("/stickers?name=" + encodeURIComponent(name), file, true, {timeout:35000})).sticker;
+    },
+    removeSticker(id) {return call("/stickers/" + id, undefined, true, {method:"DELETE"});},
     async tables() {return (await call("/tables", undefined, false)).tables;},
     publishTable(body) {return call("/tables", body, false);},
     closeTable(room, key) {return call("/tables/close", {room, key}, false);},

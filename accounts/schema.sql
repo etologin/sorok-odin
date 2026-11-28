@@ -63,3 +63,17 @@ CREATE TABLE IF NOT EXISTS public_tables (
 );
 
 CREATE INDEX IF NOT EXISTS active_tables ON public_tables (updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS account_stickers (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES accounts(id),
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  digest TEXT NOT NULL,
+  image TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (owner_id, digest)
+);
+
+CREATE INDEX IF NOT EXISTS stickers_by_owner ON account_stickers (owner_id, created_at DESC);

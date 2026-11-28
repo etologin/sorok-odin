@@ -441,7 +441,7 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
 }
 .felt .trickcard { width: 58px; height: 83px; font-size: 58px; }
 .table-reactions {
-  min-height: 40px;
+  min-height: 50px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -450,7 +450,43 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
   margin: 2px 0;
 }
 .reaction-item { display: inline-flex; gap: 4px; align-items: center; }
-.reaction-item small { max-width: 11ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reaction-item > small { max-width: 11ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-reactions #stickers { font-size: 13px; }
+.sticker-tabs { margin-bottom: 13px; }
+.sticker-tabs [aria-pressed="true"] { border-color: var(--gold); color: var(--gold); }
+.sticker-content { display: grid; gap: 9px; }
+.sticker-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.sticker-grid:empty { display: none; }
+.sticker-grid li { display: grid; gap: 3px; min-width: 0; margin: 0; justify-items: center; }
+.sticker-grid li > small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sticker-preview { display: grid; place-items: center; width: 100%; min-height: 78px; padding: 5px; }
+.sticker-art { width: 64px; height: 64px; object-fit: contain; }
+.sticker-card {
+  display: grid;
+  place-content: center;
+  gap: 3px;
+  text-align: center;
+  border-radius: 13px;
+  border: 1px solid currentColor;
+  color: #b2ffe1;
+  background: #234936;
+  transform: rotate(-5deg);
+}
+.sticker-card.gold { color: #ffe4a1; background: #543d23; transform: rotate(4deg); }
+.sticker-card.mint { color: #ccebf9; background: #274658; transform: rotate(5deg); }
+.sticker-card.rose { color: #ffc1ca; background: #59313b; }
+.sticker-card b { font: bold 25px/.9 Georgia, serif; }
+.sticker-card small { color: inherit; font-size: 9px; font-weight: 700; line-height: 1; }
+.table-sticker { display: inline-flex; padding: 2px; animation: reaction-pop .55s both; }
+.table-sticker .sticker-art { width: 46px; height: 46px; }
+.table-sticker .sticker-card b { font-size: 19px; }
+.table-sticker .sticker-card small { font-size: 7px; }
+.sticker-remove.quiet { padding: 4px 6px; font-size: 12px; }
+.sticker-upload { display: inline-block; position: relative; justify-self: start; cursor: pointer; }
+.sticker-upload:focus-within { outline: 3px solid #ffda8e; outline-offset: 3px; }
+.sticker-upload input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.sticker-upload:has(input:disabled) { opacity: .5; }
+.sticker-status:empty { display: none; }
 .reaction-emoji { display: inline-block; font-size: 26px; line-height: 1; animation: reaction-pop .62s both; }
 .reaction-emoji[data-emoji="🔥"], .reaction-emoji[data-emoji="😮"] { animation-name: reaction-spark; }
 .reaction-emoji[data-emoji="😄"], .reaction-emoji[data-emoji="👏"], .reaction-emoji[data-emoji="🤝"] { animation-name: reaction-wiggle; }
@@ -511,7 +547,7 @@ img.crying-emoji { width: min(94vw, 680px); max-height: 90dvh; object-fit: conta
   .quick-reactions .quiet { min-width: 32px; padding-inline: 5px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .score-high, .reaction-emoji, .crying-emoji, .match-effect.loss, .dice-roll.large { animation: none; }
+  .score-high, .reaction-emoji, .table-sticker, .crying-emoji, .match-effect.loss, .dice-roll.large { animation: none; }
   .card-back { transition: none; }
   .firework i { animation: none; opacity: .9; transform: translate(var(--dx),var(--dy)); }
 }
