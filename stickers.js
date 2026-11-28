@@ -20,11 +20,11 @@ const TableStickers = (() => {
   }
 
   async function validate(file) {
-    if (file.size > 1250000) throw new Error("Размер файла должен быть до 1,25 МБ.");
+    if (file.size > 10000000) throw new Error("Размер файла должен быть до 10 МБ.");
     const url = URL.createObjectURL(file), image = new Image();
     try {
       image.src = url;
-      try {await image.decode();} catch {throw new Error("Не удалось открыть изображение. Выбери PNG, WebP или GIF.");}
+      try {await image.decode();} catch {throw new Error("Не удалось открыть изображение. Выбери JPG, PNG, WebP или GIF.");}
       if (image.naturalWidth > 1024 || image.naturalHeight > 1024) {
         throw new Error("Размер изображения должен быть не больше 1024 × 1024.");
       }
@@ -68,11 +68,11 @@ const TableStickers = (() => {
         return;
       } else {
         const used = (items.reduce((total, item) => total + item.bytes, 0) / 1000000).toLocaleString("ru", {maximumFractionDigits:2});
-        content.innerHTML = `<p class="muted">Сохранено ${items.length} из 12 · ${used} из 5 МБ</p>
+        content.innerHTML = `<p class="muted">Сохранено ${items.length} из 12 · ${used} из 30 МБ</p>
           <ul class="sticker-grid">${items.map(item => tile(item.id, item.name, true)).join("")}</ul>
           <label class="secondary sticker-upload">Добавить файл
-            <input id="stickerFile" type="file" accept="image/png,image/gif,image/webp,.png,.gif,.webp" ${busy ? "disabled" : ""}>
-          </label><small>PNG, WebP и GIF до 1,25 МБ</small>`;
+            <input id="stickerFile" type="file" accept="image/jpeg,image/png,image/gif,image/webp,.jpg,.jpeg,.png,.gif,.webp" ${busy ? "disabled" : ""}>
+          </label><small>JPG, PNG, WebP и GIF · до 1024 × 1024 и 10 МБ на файл</small>`;
         content.querySelector("#stickerFile").onchange = event => {
           if (event.target.files.length) upload(event.target.files[0]);
         };

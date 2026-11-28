@@ -1,7 +1,7 @@
 import Game from "../game.js";
 import {stickerImage, stickerLibrary} from "./stickers.mjs";
 import {createTournament, listTournamentHistory, listTournamentLeaders, listTournaments, manageTournament, readTournament, settleTournament} from "./tournaments.mjs";
-import {roomTtl, serveRoom} from "./rooms.mjs";
+import {roomTtl, serveRoom, validAvatar} from "./rooms.mjs";
 
 const encoder = new TextEncoder();
 const loginPattern = /^[a-zа-яё0-9_-]{3,16}$/iu;
@@ -100,7 +100,7 @@ async function authorize(request, db, required = true) {
 }
 
 function profile(db, id) {
-  return db.prepare(`SELECT login, rating, wins, losses, CASE WHEN me.wins + me.losses > 0 THEN
+  return db.prepare(`SELECT login, display_name AS name, avatar, rating, wins, losses, CASE WHEN me.wins + me.losses > 0 THEN
     1 + (SELECT count(*) FROM accounts AS other WHERE other.wins + other.losses > 0
       AND (other.rating > me.rating OR (other.rating = me.rating AND
         (other.wins > me.wins OR (other.wins = me.wins AND other.login_key < me.login_key)))))
@@ -108,9 +108,17 @@ function profile(db, id) {
     FROM accounts AS me WHERE id = ?`).bind(id).first();
 }
 
+async function updateProfile(db, id, body) {
+  const name = typeof body.name === "string" ? body.name.trim().normalize("NFC").replace(/\s+/g, " ") : "";
+  if (!name || name.length > 16 || /\p{Cc}|\p{Bidi_Control}/u.test(name)) throw new ApiError(400, "Введи игровое имя до 16 символов.");
+  if (!validAvatar(body.avatar)) throw new ApiError(400, "Выбери аватарку или загрузи фото.");
+  await db.prepare("UPDATE accounts SET display_name = ?, avatar = ? WHERE id = ?").bind(name, body.avatar, id).run();
+  return {profile:await profile(db, id)};
+}
+
 async function ticketFor(db, room, token) {
   if (typeof token !== "string" || !tokenPattern.test(token)) return null;
-  return db.prepare(`SELECT a.id, a.login FROM room_tickets AS t JOIN accounts AS a ON a.id = t.account_id
+  return db.prepare(`SELECT a.id, COALESCE(a.display_name, a.login) AS login FROM room_tickets AS t JOIN accounts AS a ON a.id = t.account_id
     WHERE t.token_hash = ? AND t.room = ? AND t.expires_at > ?`).bind(await tokenHash(token), room, Date.now()).first();
 }
 
@@ -126,7 +134,7 @@ async function createMatch(db, body, account) {
     return {id};
   }
   const roster = await Promise.all(tickets.map((ticket, seat) => seat === hostSeat
-    ? db.prepare("SELECT id, login FROM accounts WHERE id = ?").bind(account.id).first()
+    ? db.prepare("SELECT id, COALESCE(display_name, login) AS login FROM accounts WHERE id = ?").bind(account.id).first()
     : ticketFor(db, room, ticket)));
   if (roster.some(player => !player) || new Set(roster.map(player => player.id)).size !== 4) {
     throw new ApiError(409, "Для рейтинга нужны четыре разных аккаунта. Если кто-то вошёл недавно, пусть переподключится к комнате.");
@@ -309,7 +317,7 @@ async function endpoint(request, env, path) {
     return updateTable(db, env, request, path.endsWith("/close"));
   }
   if (method === "GET" && path === "/leaders") {
-    const {results} = await db.prepare(`SELECT login, rating, wins, losses FROM accounts
+    const {results} = await db.prepare(`SELECT login, display_name AS name, rating, wins, losses FROM accounts
       WHERE wins + losses > 0 ORDER BY rating DESC, wins DESC, login_key LIMIT 50`).all();
     return {players:results};
   }
@@ -328,6 +336,10 @@ async function endpoint(request, env, path) {
   }
   const account = await authorize(request, db);
   if (method === "GET" && path === "/me") return {profile:await profile(db, account.id)};
+  if (method === "POST" && path === "/me") {
+    await rateLimit(env.ROOM_LIMIT, "profile:" + account.id);
+    return updateProfile(db, account.id, await jsonBody(request, 8192));
+  }
   if (method === "POST" && path === "/logout") {
     await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(account.hash).run();
     return {ok:true};

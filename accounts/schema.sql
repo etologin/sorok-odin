@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   login_key TEXT NOT NULL UNIQUE,
   salt TEXT NOT NULL,
   password_hash TEXT NOT NULL,
+  display_name TEXT,
+  avatar TEXT,
   rating INTEGER NOT NULL DEFAULT 1000,
   wins INTEGER NOT NULL DEFAULT 0,
   losses INTEGER NOT NULL DEFAULT 0
@@ -90,6 +92,13 @@ CREATE TABLE IF NOT EXISTS account_stickers (
 );
 
 CREATE INDEX IF NOT EXISTS stickers_by_owner ON account_stickers (owner_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sticker_chunks (
+  sticker_id TEXT NOT NULL REFERENCES account_stickers(id) ON DELETE CASCADE,
+  part INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (sticker_id, part)
+);
 
 CREATE TABLE IF NOT EXISTS tournaments (
   id TEXT PRIMARY KEY,

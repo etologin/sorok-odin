@@ -99,6 +99,10 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
 .account-stats div { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .account-stats dt { font-size: 13px; color: var(--soft); }
 .account-stats dd { margin: 4px 0 0; font-size: 20px; font-weight: bold; }
+.account-player { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+.account-player h2 { margin: 0; }
+#tableIdentity { display: grid; gap: 12px; }
+#tableIdentity > button { justify-self: start; }
 .my-rating { color: var(--gold); }
 .rank-lobby { border-top: 1px solid var(--line); padding-top: 12px; }
 .rank-lobby button:disabled { opacity: .5; }
@@ -137,7 +141,7 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
 .avatar-picker button { min-height: 38px; padding: 3px; border: 1px solid transparent; border-radius: 50%; background: transparent; }
 .avatar-picker button[aria-pressed="true"] { border-color: var(--gold); }
 .avatar-upload { flex: 0 0 100%; margin-top: 5px; }
-.panel .photo-picker {
+.panel .photo-picker, .account-form .photo-picker {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -148,7 +152,7 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
   border-radius: 10px;
   color: var(--gold);
 }
-.panel .photo-picker input {
+.panel .photo-picker input, .account-form .photo-picker input {
   position: absolute;
   inset: 0;
   opacity: 0;

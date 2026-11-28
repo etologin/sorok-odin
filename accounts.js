@@ -3,7 +3,7 @@ const RoomAccounts = (() => {
   const service = document.querySelector('meta[name="accounts-endpoint"]')?.content.trim();
   const key = "41-account-session";
   const isStickerId = id => typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
-  let profile = null, token;
+  let profile = null, token, profileRevision = 0;
   try {token = localStorage.getItem(key);} catch {}
 
   function save(next) {
@@ -42,10 +42,10 @@ const RoomAccounts = (() => {
 
   async function refresh() {
     if (!token) return null;
-    const session = token;
+    const session = token, revision = profileRevision;
     try {
       const {profile:current} = await call("/me");
-      if (token === session) profile = current;
+      if (token === session && revision === profileRevision) profile = current;
     } catch (error) {
       if (error.status === 401 && token === session) {save(null); profile = null;}
       else throw error;
@@ -68,6 +68,12 @@ const RoomAccounts = (() => {
       save(null);
       profile = null;
     },
+    async saveProfile(name, avatar) {
+      const session = token;
+      const {profile:updated} = await call("/me", {name, avatar});
+      if (token === session) {profile = updated; profileRevision++;}
+      return updated;
+    },
     async leaders() {return (await call("/leaders", undefined, false)).players;},
     async tournamentLeaders() {return (await call("/tournaments/leaders", undefined, false)).players;},
     async tournaments(mine = false) {
@@ -88,7 +94,7 @@ const RoomAccounts = (() => {
     async stickers() {return (await call("/stickers")).stickers;},
     async saveSticker(file) {
       const name = file.name.replace(/\.[^.]+$/, "").slice(0,32);
-      return (await call("/stickers?name=" + encodeURIComponent(name), file, true, {timeout:35000})).sticker;
+      return (await call("/stickers?name=" + encodeURIComponent(name), file, true, {timeout:120000})).sticker;
     },
     removeSticker(id) {return call("/stickers/" + id, undefined, true, {method:"DELETE"});},
     async tables() {return (await call("/tables?server=1", undefined, false)).tables;},

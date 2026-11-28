@@ -3,7 +3,8 @@ import Game from "../game.js";
 const labels = {semi1:"Полуфинал 1", semi2:"Полуфинал 2", final:"Финал", bronze:"Матч за 3-е место"};
 const placePoints = [200, 100, 50, 25];
 const error = (status, message) => Response.json({error:message}, {status});
-const player = (db, id) => db.prepare("SELECT id, login FROM accounts WHERE id = ?").bind(id).first();
+const player = (db, id) => db.prepare("SELECT id, login, display_name AS name FROM accounts WHERE id = ?").bind(id).first();
+const playerName = member => member.name || member.login;
 const lookup = (db, id) => db.prepare("SELECT * FROM tournaments WHERE id = ?").bind(id).first();
 const has = (entry, id) => entry.players.some(member => member.id === id);
 const teamFor = (state, id) => state.teams.find(team => has(team, id));
@@ -40,7 +41,7 @@ async function settlePending(db, accountId) {
 
 export async function listTournamentLeaders(db) {
   await settlePending(db, null);
-  const {results} = await db.prepare(`SELECT a.login, SUM(w.points) AS rating, SUM(w.place = 1) AS wins
+  const {results} = await db.prepare(`SELECT a.login, a.display_name AS name, SUM(w.points) AS rating, SUM(w.place = 1) AS wins
     FROM tournament_awards w JOIN accounts a ON a.id = w.account_id
     GROUP BY a.id ORDER BY rating DESC, wins DESC, a.login_key LIMIT 50`).all();
   return {players:results};
@@ -59,7 +60,7 @@ export async function listTournamentHistory(db, after = null, accountId = null) 
     const state = JSON.parse(row.state);
     const final = state.series.find(series => series.key === "final");
     const winner = final.teams.indexOf(state.champion);
-    const names = id => state.teams.find(team => team.id === id).players.map(member => member.login);
+    const names = id => state.teams.find(team => team.id === id).players.map(playerName);
     const score = seriesScore(final);
     return {id:row.id, title:row.title, createdAt:row.created_at, finishedAt:state.finishedAt ?? null,
       champions:names(final.teams[winner]), runnersUp:names(final.teams[1 - winner]), bestOf:final.bestOf,
@@ -106,7 +107,7 @@ async function persist(db, row, state, phase, seeded = []) {
   const matches = seeded.map(({id, roster}) => db.prepare(`INSERT INTO ranked_matches (id, room, host_seat, roster, names, game)
     SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (
       SELECT 1 FROM tournaments WHERE id = ? AND version = ? AND instr(state, ?) > 0
-    )`).bind(id, row.id, 0, JSON.stringify(roster.map(person => person.id)), JSON.stringify(roster.map(person => person.login)),
+    )`).bind(id, row.id, 0, JSON.stringify(roster.map(person => person.id)), JSON.stringify(roster.map(playerName)),
     JSON.stringify(Game.startDice()), row.id, version, id));
   if (phase === "finished") matches.push(db.prepare(`INSERT INTO tournament_awards (tournament_id, account_id, place, points)
     SELECT t.id, json_extract(member.value, '$.id'), placement.key + 1, json_extract(placement.value, '$.points')
@@ -159,7 +160,7 @@ function view(row, state, account) {
   const mine = teamFor(state, id);
   return {id:row.id, title:row.title, phase:row.phase, formats:state.formats, champion:state.champion, placements:state.placements ?? [],
     organizer:row.owner_id === id, myTeam:mine?.id ?? null,
-    teams:state.teams.map(team => ({id:team.id, players:team.players.map(member => member.login)})),
+    teams:state.teams.map(team => ({id:team.id, players:team.players.map(playerName)})),
     invites:state.invites.filter(invite => has(invite, id)).map(invite => ({
       id:invite.id, incoming:invite.players[1].id === id,
       partner:invite.players.find(member => member.id !== id).login
@@ -192,7 +193,7 @@ export async function manageTournament(db, id, account, body) {
     if (mine || state.teams.length >= 4 || state.invites.length >= 20) return error(409, "Приглашение сейчас недоступно.");
     const login = typeof body.partner === "string" ? body.partner.trim().normalize("NFC").toLowerCase() : "";
     if (!login || login.length > 16) return error(400, "Введи логин напарника.");
-    const partner = await db.prepare("SELECT id, login FROM accounts WHERE login_key = ?").bind(login).first();
+    const partner = await db.prepare("SELECT id, login, display_name AS name FROM accounts WHERE login_key = ?").bind(login).first();
     if (!partner || partner.id === account.id) return error(404, "Напарник с таким логином не найден.");
     if (teamFor(state, partner.id)) return error(409, "Этот игрок уже в паре.");
     if (state.invites.some(invite => invite.players[0].id === account.id)) return error(409, "Сначала отмени своё приглашение.");

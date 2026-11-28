@@ -1,15 +1,32 @@
-const maxBytes = 1250000;
-const packBytes = 5000000;
+const maxBytes = 10000000;
+const packBytes = 30000000;
+const chunkBytes = 1250000;
 const packItems = 12;
 const maxSide = 1024;
 const details = "id, name, mime, bytes";
 const error = (status, message) => Response.json({error:message}, {status});
+
+function jpegInfo(bytes, size) {
+  let offset = 2;
+  while (bytes[offset] === 0xff) {
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    if (marker === 0xda || marker === 0xd9 || offset + 2 > bytes.length) break;
+    const length = size.getUint16(offset);
+    if (length < 2 || offset + length > bytes.length) break;
+    const frame = marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker);
+    if (frame && length >= 8) return ["image/jpeg", size.getUint16(offset + 5), size.getUint16(offset + 3)];
+    offset += length;
+  }
+  return null;
+}
 
 function imageInfo(bytes) {
   if (bytes.length < 24) return null;
   const size = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = (start, count) => String.fromCharCode(...bytes.subarray(start, start + count));
   const png = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return jpegInfo(bytes, size);
   if (png.every((byte,i) => bytes[i] === byte) && tag(12, 4) === "IHDR") {
     return ["image/png", size.getUint32(16), size.getUint32(20)];
   }
@@ -57,9 +74,9 @@ async function readImage(request) {
 
 async function saveSticker(request, db, owner) {
   const bytes = await readImage(request);
-  if (!bytes) return error(413, "Размер файла должен быть до 1,25 МБ.");
+  if (!bytes) return error(413, "Размер файла должен быть до 10 МБ.");
   const info = imageInfo(bytes);
-  if (!info) return error(415, "Выбери PNG, WebP или GIF.");
+  if (!info) return error(415, "Выбери JPG, PNG, WebP или GIF.");
   const [mime, width, height] = info;
   if (width < 1 || height < 1 || width > maxSide || height > maxSide) {
     return error(400, "Размер изображения должен быть не больше 1024 × 1024.");
@@ -70,15 +87,27 @@ async function saveSticker(request, db, owner) {
   const existing = await same.first();
   if (existing) return Response.json({sticker:existing});
   const id = crypto.randomUUID();
-  const inserted = await db.prepare(`INSERT INTO account_stickers (id, owner_id, name, mime, bytes, digest, image, created_at)
+  const inline = bytes.length <= chunkBytes;
+  const metadata = db.prepare(`INSERT INTO account_stickers (id, owner_id, name, mime, bytes, digest, image, created_at)
     SELECT ?, ?, ?, ?, ?, ?, ?, ? FROM (
       SELECT count(*) AS items, coalesce(sum(bytes), 0) AS used FROM account_stickers WHERE owner_id = ?
     ) WHERE items < ? AND used + ? <= ?
-    ON CONFLICT(owner_id, digest) DO NOTHING`).bind(id, owner, name, mime, bytes.length, digest, bytes.toBase64(), Date.now(),
-    owner, packItems, bytes.length, packBytes).run();
+    ON CONFLICT(owner_id, digest) DO NOTHING`).bind(id, owner, name, mime, bytes.length, digest, inline ? bytes.toBase64() : "", Date.now(),
+    owner, packItems, bytes.length, packBytes);
+  let inserted;
+  if (inline) inserted = await metadata.run();
+  else {
+    const writes = [metadata];
+    for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
+      writes.push(db.prepare(`INSERT INTO sticker_chunks (sticker_id, part, data)
+        SELECT id, ?, ? FROM account_stickers WHERE id = ?`)
+        .bind(offset / chunkBytes, bytes.subarray(offset, offset + chunkBytes).toBase64(), id));
+    }
+    [inserted] = await db.batch(writes);
+  }
   if (inserted.meta.changes) return Response.json({sticker:{id, name, mime, bytes:bytes.length}}, {status:201});
   const duplicate = await same.first();
-  return duplicate ? Response.json({sticker:duplicate}) : error(409, "Личный набор вмещает до 12 стикеров и 5 МБ.");
+  return duplicate ? Response.json({sticker:duplicate}) : error(409, "Личный набор вмещает до 12 стикеров и 30 МБ.");
 }
 
 export async function stickerLibrary(request, db, owner, id) {
@@ -96,9 +125,17 @@ export async function stickerLibrary(request, db, owner, id) {
 }
 
 export async function stickerImage(db, id) {
-  const sticker = await db.prepare("SELECT mime, image FROM account_stickers WHERE id = ?").bind(id).first();
+  const sticker = await db.prepare("SELECT mime, bytes, image FROM account_stickers WHERE id = ?").bind(id).first();
   if (!sticker) return error(404, "Стикер не найден.");
-  return new Response(Uint8Array.fromBase64(sticker.image), {headers:{
-    "Content-Type":sticker.mime, "Cache-Control":"public, max-age=300", "X-Content-Type-Options":"nosniff"
+  const headers = {"Content-Type":sticker.mime, "Content-Length":String(sticker.bytes),
+    "Cache-Control":"public, max-age=300", "X-Content-Type-Options":"nosniff"};
+  if (sticker.image) return new Response(Uint8Array.fromBase64(sticker.image), {headers});
+  const {results} = await db.prepare("SELECT data FROM sticker_chunks WHERE sticker_id = ? ORDER BY part").bind(id).all();
+  if (!results.length) return error(404, "Стикер не найден.");
+  let part = 0;
+  const image = new ReadableStream({pull(controller) {
+    controller.enqueue(Uint8Array.fromBase64(results[part++].data));
+    if (part === results.length) controller.close();
   }});
+  return new Response(image, {headers});
 }

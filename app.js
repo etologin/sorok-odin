@@ -36,6 +36,8 @@
   let tournamentView, tournamentId;
   let serverInfo;
   const managesTable = () => serverInfo ? serverInfo.manages : mode === "host";
+  const playerName = () => A.profile?.name || nickname || A.profile?.login || "Игрок";
+  const playerAvatar = () => A.profile?.avatar || profileAvatar;
   const voice = RoomVoice.create({
     id: () => network?.id,
     call: (id, stream) => network?.call(id, stream)
@@ -61,17 +63,18 @@
       }
       content.innerHTML = `<table class="scores leaderboard"><thead><tr><th>Место</th><th>Игрок</th><th>${tournament ? "Очки" : "Рейтинг"}</th><th>${tournament ? "Титулы" : "Победы"}</th></tr></thead>
         <tbody>${players.map((player, i) => `<tr${player.login === A.profile?.login ? ' class="my-rating"' : ""}><td>${i+1}</td>
-        <td>${esc(player.login)}</td><td>${player.rating}</td><td>${player.wins}</td></tr>`).join("")}</tbody></table>`;
+        <td>${esc(player.name || player.login)}</td><td>${player.rating}</td><td>${player.wins}</td></tr>`).join("")}</tbody></table>`;
     }).catch(error => {content.textContent = error.message;});
   }
   function paintAccount() {
     const control = $("account");
     control.hidden = !A.enabled;
-    control.setAttribute("aria-label", A.profile ? "Аккаунт " + A.profile.login : "Аккаунт");
+    control.setAttribute("aria-label", A.profile ? "Аккаунт " + playerName() : "Аккаунт");
     paintRankLobby();
   }
   function accountChanged() {
     paintAccount();
+    paintTableProfile();
     tournamentView?.refresh();
     if (network?.cloud) network.send({kind:"account"});
     if (mode === "guest") shareTicket();
@@ -81,17 +84,20 @@
       connectRanked(ranked.id, ranked.watch, true);
     }
   }
-  function openAccount(register = false) {
+  function openAccount(register = false, notice = "") {
     const profile = A.profile;
     if (profile) {
       const playing = ranked && seat !== null && state?.phase !== "over";
-      showModal(`<h2>${esc(profile.login)}</h2><dl class="account-stats">
+      showModal(`<div class="account-player">${avatarMarkup(playerAvatar())}<div><h2>${esc(playerName())}</h2>
+        <small>Логин · ${esc(profile.login)}</small></div></div><dl class="account-stats">
         <div><dt>Рейтинг</dt><dd>${profile.rating}</dd></div><div><dt>Победы</dt><dd>${profile.wins}</dd></div>
         <div><dt>Поражения</dt><dd>${profile.losses}</dd></div>${profile.place ? `<div><dt>Место</dt><dd>${profile.place}</dd></div>` : ""}</dl>
-        <div class="actions">${button("profileLeaders", "Рейтинг игроков", "secondary")}
+        <div class="actions">${button("profileSettings", "Изменить имя и аватарку", "secondary")}
+          ${button("profileLeaders", "Рейтинг игроков", "secondary")}
           ${button("profileStickers", "Мой набор стикеров", "secondary")}
-          ${playing ? "" : button("signOut", "Выйти из аккаунта", "quiet")}</div><p class="notice" id="accountError" role="status"></p>`);
-      on("profileLeaders", openLeaders);
+          ${playing ? "" : button("signOut", "Выйти из аккаунта", "quiet")}</div><p class="notice" id="accountError" role="status">${esc(notice)}</p>`);
+      on("profileSettings", openProfileSettings);
+      on("profileLeaders", () => openLeaders());
       on("profileStickers", () => openStickers("personal"));
       on("signOut", async () => {
         const status = $("accountError");
@@ -131,13 +137,51 @@
       }
     };
   }
+  function openProfileSettings() {
+    showModal(`<h2>Настройки профиля</h2><form id="profileForm" class="account-form">
+      <label>Игровое имя<input name="name" autocomplete="nickname" required maxlength="16" value="${esc(playerName())}"></label>
+      ${avatarPicker("accountAvatar")}
+      <p id="profileStatus" class="notice" role="status"></p>
+      <div class="actions"><button type="submit" class="primary">Сохранить</button>
+        <button type="button" class="quiet" id="cancelProfile">Назад</button></div></form>`);
+    const form = $("profileForm"), status = $("profileStatus"), cancel = $("cancelProfile");
+    const submit = form.querySelector('[type="submit"]'), picker = form.querySelector("fieldset");
+    let avatar = playerAvatar();
+    setupAvatarPicker(form, "accountAvatar", avatar, value => {avatar = value;}, pending => {submit.disabled = pending;});
+    cancel.onclick = () => openAccount();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      submit.disabled = cancel.disabled = picker.disabled = true;
+      const name = form.elements.name;
+      name.readOnly = true;
+      status.textContent = "Сохраняем профиль…";
+      try {
+        await A.saveProfile(name.value, avatar);
+        paintAccount();
+        paintTableProfile();
+        if (network?.cloud) network.send({kind:"account"});
+        else if (mode === "tournament" && seat !== null && state) {
+          seatAvatars[seat] = playerAvatar();
+          render();
+        }
+        if (form.isConnected && dialog.open) openAccount(false, "Профиль сохранён.");
+      } catch (error) {
+        status.textContent = error.message;
+        submit.disabled = cancel.disabled = picker.disabled = name.readOnly = false;
+      }
+    };
+  }
   on("account", () => {
     openAccount();
     const opened = $("modalBody").firstElementChild;
-    const login = A.profile?.login;
+    const profile = A.profile;
     if (A.signedIn) A.refresh().then(() => {
-      if (login !== A.profile?.login) accountChanged();
-      else paintAccount();
+      if (profile?.login !== A.profile?.login) accountChanged();
+      else {
+        paintAccount();
+        if (profile?.name !== A.profile?.name || profile?.avatar !== A.profile?.avatar) paintTableProfile();
+      }
       if (dialog.open && $("modalBody").firstElementChild === opened) openAccount();
     }).catch(() => {});
   });
@@ -193,8 +237,8 @@
     on("practice", () => {
       if (A.enabled) {createServerTable(true); return;}
       mode = "solo";
-      players = [nickname || "Игрок", null, null, null];
-      seatAvatars[0] = profileAvatar;
+      players = [playerName(), null, null, null];
+      seatAvatars[0] = playerAvatar();
       start();
     });
     on("friends", () => setup());
@@ -391,22 +435,31 @@
       URL.revokeObjectURL(url);
     }
   }
-  function setupAvatarPicker() {
-    const choices = screen.querySelectorAll("[data-avatar]");
-    const input = $("avatarFile"), preview = $("avatarPreview"), caption = $("avatarCaption"), status = $("avatarStatus");
+  function avatarPicker(prefix = "avatar") {
+    return `<fieldset class="avatar-picker"><legend>Аватарка</legend>${Object.entries(avatarIcons).map(([id,[,label]]) =>
+      `<button type="button" data-avatar="${id}" aria-label="${label}">${avatarMarkup(id)}</button>`).join("")}
+      <div class="avatar-upload">
+        <label class="photo-picker"><input id="${prefix}File" type="file" accept="image/*" aria-describedby="${prefix}Status">
+          <span id="${prefix}Preview"></span><span id="${prefix}Caption"></span></label>
+        <p id="${prefix}Status" class="muted" role="status"></p>
+      </div></fieldset>`;
+  }
+  function setupAvatarPicker(root, prefix, initial, changed, setPending = () => {}) {
+    const choices = root.querySelectorAll("[data-avatar]");
+    const input = $(prefix + "File"), preview = $(prefix + "Preview"), caption = $(prefix + "Caption"), status = $(prefix + "Status");
     let request = 0;
-    function update() {
-      choices.forEach(item => item.setAttribute("aria-pressed", String(item.dataset.avatar === profileAvatar)));
-      preview.innerHTML = isPhotoAvatar(profileAvatar) ? avatarMarkup(profileAvatar) : '<span class="avatar photo-placeholder" aria-hidden="true">+</span>';
-      caption.textContent = isPhotoAvatar(profileAvatar) ? "Сменить фото" : "Загрузить своё фото";
+    function update(value) {
+      choices.forEach(item => item.setAttribute("aria-pressed", String(item.dataset.avatar === value)));
+      preview.innerHTML = isPhotoAvatar(value) ? avatarMarkup(value) : '<span class="avatar photo-placeholder" aria-hidden="true">+</span>';
+      caption.textContent = isPhotoAvatar(value) ? "Сменить фото" : "Загрузить своё фото";
     }
     function select(value) {
-      profileAvatar = value;
-      try {localStorage.setItem("41-avatar", value);} catch {}
-      update();
+      changed(value);
+      update(value);
     }
     choices.forEach(control => {control.onclick = () => {
       request++;
+      setPending(false);
       status.textContent = "";
       select(control.dataset.avatar);
     };});
@@ -415,7 +468,8 @@
       input.value = "";
       if (!file) return;
       const selected = ++request;
-      const current = () => $("avatarFile") === input && selected === request;
+      const current = () => input.isConnected && selected === request;
+      setPending(true);
       status.textContent = "Подготавливаем фото…";
       try {
         const photo = await makeAvatarPhoto(file);
@@ -425,21 +479,31 @@
         }
       } catch (error) {
         if (current()) status.textContent = error.message;
+      } finally {
+        if (current()) setPending(false);
       }
     };
-    update();
+    update(initial);
+  }
+  function paintTableProfile() {
+    const identity = $("tableIdentity");
+    if (!identity) return;
+    if (A.profile) {
+      identity.innerHTML = `<div class="account-player">${avatarMarkup(playerAvatar())}<strong>${esc(playerName())}</strong></div>
+        ${button("tableProfileSettings", "Изменить профиль", "quiet")}`;
+      on("tableProfileSettings", openProfileSettings);
+      return;
+    }
+    identity.innerHTML = `<label>Твоё имя<input id="name" maxlength="16" autocomplete="nickname" value="${esc(nickname)}" placeholder="Игрок"></label>${avatarPicker()}`;
+    setupAvatarPicker(identity, "avatar", profileAvatar, value => {
+      profileAvatar = value;
+      try {localStorage.setItem("41-avatar", value);} catch {}
+    });
   }
   function setup(message = "", code = validCode(invitation) ? invitation : "", retry = null) {
     clean(); mode = "setup";
     screen.innerHTML = `<section class="panel tables-panel"><div class="table-profile">
-      <h2>${A.enabled ? "Столы" : "С друзьями"}</h2><label>Твоё имя<input id="name" maxlength="16" autocomplete="nickname" value="${esc(nickname)}" placeholder="Игрок"></label>
-      <fieldset class="avatar-picker"><legend>Аватарка</legend>${Object.entries(avatarIcons).map(([id,[,label]]) =>
-        `<button type="button" data-avatar="${id}" aria-label="${label}">${avatarMarkup(id)}</button>`).join("")}
-        <div class="avatar-upload">
-          <label class="photo-picker"><input id="avatarFile" type="file" accept="image/*" aria-describedby="avatarStatus">
-            <span id="avatarPreview"></span><span id="avatarCaption"></span></label>
-          <p id="avatarStatus" class="muted" role="status"></p>
-        </div></fieldset>
+      <h2>${A.enabled ? "Столы" : "С друзьями"}</h2><div id="tableIdentity"></div>
       ${button("create", A.enabled ? "Открыть стол" : "Создать комнату")}
       ${retry ? button("retryJoin", "Подключиться снова", "secondary") : ""}
       <p class="notice" role="status" id="netMsg">${esc(message)}</p></div><div class="table-directory">
@@ -451,7 +515,7 @@
     on("join", () => connect(false));
     on("watch", () => connect(false, true));
     if (retry) on("retryJoin", () => connect(false, retry.spectator, code, retry.server));
-    setupAvatarPicker();
+    paintTableProfile();
     if ($("code")) $("code").onkeydown = e => {if (e.key === "Enter") connect(false);};
     if (A.enabled) {
       const list = $("tableList");
@@ -489,28 +553,30 @@
   function connect(host, spectator = false, selectedRoom = "", server = host && A.enabled) {
     const code = selectedRoom || $("code")?.value.trim() || "";
     if (!host && !validCode(code)) {$("netMsg").textContent = "Введи шесть цифр кода."; return;}
-    nickname = $("name").value.trim().slice(0,16) || "Игрок";
-    try {localStorage.setItem("41-name", nickname);} catch {}
+    if ($("name")) {
+      nickname = $("name").value.trim().slice(0,16) || (A.profile ? "" : "Игрок");
+      try {localStorage.setItem("41-name", nickname);} catch {}
+    }
     const previous = readSession();
     if (server) {
       if (host) {createServerTable(); return;}
       const token = previous?.mode === "server" && previous.room === code && validToken(previous.identity?.token)
         ? previous.identity.token : crypto.randomUUID();
-      startServerRoom(code, {token, name:nickname, watch:spectator, avatar:profileAvatar, viewer:viewerId(code)}, false, false);
+      startServerRoom(code, {token, name:playerName(), watch:spectator, avatar:playerAvatar(), viewer:viewerId(code)}, false, false);
       return;
     }
     const sameSession = !host && previous?.mode === "guest" && previous.room === code
       && validToken(previous.identity?.token) && spectator === (previous.identity.watchOnly === true);
     clearInterval(directoryTimer);
     room = host ? String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000) : code;
-    const identity = host ? null : {name:nickname, token:sameSession ? previous.identity.token : crypto.randomUUID(),
-      spectator, watchOnly:spectator, avatar:avatarId(profileAvatar)};
+    const identity = host ? null : {name:playerName(), token:sameSession ? previous.identity.token : crypto.randomUUID(),
+      spectator, watchOnly:spectator, avatar:avatarId(playerAvatar())};
     startNetwork(host, identity, sameSession && previous.ready !== false);
   }
   function createServerTable(startWithBots = false) {
     const code = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
-    startServerRoom(code, {token:crypto.randomUUID(), name:nickname || "Игрок", watch:false,
-      avatar:profileAvatar, viewer:viewerId(code), startWithBots}, true, true);
+    startServerRoom(code, {token:crypto.randomUUID(), name:playerName(), watch:false,
+      avatar:playerAvatar(), viewer:viewerId(code), startWithBots}, true, true);
   }
   function startServerRoom(code, identity, owner, create) {
     clearInterval(directoryTimer);
@@ -582,9 +648,9 @@
     players = Array(4).fill(null);
     if (host) {
       seat = hostSeat;
-      players[hostSeat] = nickname || "Игрок";
+      players[hostSeat] = playerName();
       seatNames[hostSeat] = players[hostSeat];
-      seatAvatars[hostSeat] = profileAvatar;
+      seatAvatars[hostSeat] = playerAvatar();
       if (A.enabled && !publicTable) {
         const key = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
         publicTable = {room, key};
@@ -595,7 +661,7 @@
       identity.listening = false;
       identity.dice = true;
       identity.ratingTicket = null;
-      identity.avatar = avatarId(profileAvatar);
+      identity.avatar = avatarId(playerAvatar());
       identity.viewerId = viewerId(room, identity.viewerId);
       saveSession({mode:"guest", room, identity, ready:returning});
     }
@@ -703,8 +769,9 @@
           updateChat();
           paintWatchers();
           syncRoomAccount();
-          if (isPhotoAvatar(profileAvatar) && network.id && network.id !== photoSentTo
-            && network.send({kind:"avatar-photo", image:profileAvatar})) photoSentTo = network.id;
+          const photo = playerAvatar();
+          if (isPhotoAvatar(photo) && network.id && network.id !== photoSentTo
+            && network.send({kind:"avatar-photo", image:photo})) photoSentTo = network.id;
         },
         photo(index, image) {
           if (seats.includes(index) && isPhotoAvatar(image)) roomPhotos[index] = image;
@@ -926,7 +993,7 @@
     match.names = result.players;
     if (mode === "tournament") {
       players = result.players;
-      seatAvatars[seat] = profileAvatar;
+      seatAvatars[seat] = playerAvatar();
     }
     match.version = result.version;
     state = result.state;
@@ -1019,9 +1086,9 @@
     if (member) assignSeat(member, token, target);
     else {
       hostSeat = seat = target;
-      players[target] = nickname || "Игрок";
+      players[target] = playerName();
       seatNames[target] = players[target];
-      seatAvatars[target] = profileAvatar;
+      seatAvatars[target] = playerAvatar();
     }
     broadcast();
   }
@@ -1334,7 +1401,7 @@
     });
     on("takeSeat", () => {if (!waitingForState) network.send({kind:"take-seat"});});
   }
-  function displayName(i) {return ranked?.names?.[i] || players[i] || state?.pause?.players[i]
+  function displayName(i) {return (ranked && serverInfo?.seatNames[i]) || ranked?.names?.[i] || players[i] || state?.pause?.players[i]
     || (isBot(i, state) ? bots[i] : seatNames[i] || `Место ${i+1}`);}
   function lobby() {
     const seatingChoice = managesTable() ? `<label>Рассадка<select id="seating">
@@ -1765,7 +1832,7 @@
     mode = "solo";
     game = previous.game;
     players = [previous.name, null, null, null];
-    seatAvatars[0] = profileAvatar;
+    seatAvatars[0] = playerAvatar();
     revision = previous.revision;
     broadcast();
   } else if (previous && validCode(previous.room) && (!validCode(invitation) || previous.room === invitation)) {

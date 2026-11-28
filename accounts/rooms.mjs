@@ -21,13 +21,14 @@ const phase = state => state.match ? "ranked" : state.game ? "playing" : "lobby"
 const occupancy = state => state.seats.filter(Boolean).length;
 const label = (state, seat) => state.members[state.seats[seat]]?.name || ["Алия", "Лев", "Мира", "Тимур"][seat];
 
-function avatar(value) {
-  if (avatars.has(value)) return value;
-  return typeof value === "string" && value.length <= 6144 && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : "fox";
+export function validAvatar(value) {
+  return avatars.has(value) || typeof value === "string" && value.length <= 6144
+    && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(value);
 }
 
 function memberOf(body, account, now) {
-  return {name:nameOf(body.name, 16) || "Игрок", avatar:avatar(body.avatar), viewer:uuid.test(body.viewer) ? body.viewer : null,
+  return {name:account?.name || nameOf(body.name, 16) || account?.login || "Игрок",
+    avatar:account?.avatar || (validAvatar(body.avatar) ? body.avatar : "fox"), viewer:uuid.test(body.viewer) ? body.viewer : null,
     account:account?.id ?? null, seen:now, sleep:false, peer:null, voice:false, mic:false, listening:false};
 }
 
@@ -100,6 +101,7 @@ async function write(db, row, state, now, ranked) {
 
 export async function serveRoom(db, code, body, key, account) {
   const {kind} = body;
+  if (account) account = await db.prepare("SELECT id, login, display_name AS name, avatar FROM accounts WHERE id = ?").bind(account.id).first();
   if (kind === "create") {
     const now = Date.now(), member = memberOf(body, account, now);
     const data = {owner:key, seats:[key,null,null,null], members:{[key]:member}, seating:"random", bots:true,
@@ -128,7 +130,7 @@ export async function serveRoom(db, code, body, key, account) {
         for (const id of Object.keys(state.members)) if (id !== state.owner && !state.seats.includes(id) && !live(state.members[id], now)) delete state.members[id];
         if (Object.keys(state.members).length >= 24) return error(409, "Стол заполнен.");
         member = state.members[key] = memberOf(body, account, now);
-      } else if (account) member.account = account.id;
+      }
       if (!body.watch && !state.match && !state.seats.includes(key) && (state.game || state.seating === "random")) {
         const empty = state.seats.indexOf(null);
         if (empty >= 0) state.seats[empty] = key;
@@ -202,8 +204,7 @@ export async function serveRoom(db, code, body, key, account) {
     } else if (kind === "settings" && manager) {
       if (typeof body.bots === "boolean") state.bots = body.bots;
       if (!game && !state.match && ["choose", "random"].includes(body.seating)) {state.seating = body.seating; state.swap = null;}
-    } else if (kind === "account") member.account = account?.id ?? null;
-    else if (kind === "take-seat" && player < 0 && !state.match) {
+    } else if (kind === "take-seat" && player < 0 && !state.match) {
       const target = state.seats.indexOf(null);
       if (target >= 0) state.seats[target] = key;
     } else if (kind === "choose-seat" && !game && !state.match && seats.includes(body.seat)) {
@@ -236,6 +237,11 @@ export async function serveRoom(db, code, body, key, account) {
           state.chat = [...state.chat.slice(-39), {seat:player < 0 ? null : player, time:now, name:member.name, text, reaction:kind !== "chat", sticker}];
         }
       }
+    }
+    if (kind === "account" || kind === "join") {
+      member.account = account?.id ?? null;
+      if (account?.name) member.name = account.name;
+      if (account?.avatar) member.avatar = account.avatar;
     }
     if (kind !== "action" || rejected) dirty = tick(state, now) || dirty;
     if (!dirty || await write(db, row, state, now, ranked)) return {...view(state, key, now), notice:rejected};
