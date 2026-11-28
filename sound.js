@@ -3,6 +3,7 @@ const GameSound = (() => {
   const button = document.getElementById("sound");
   const cardCues = Array.from({length:10}, (_, i) => `card-move-${i + 1}`);
   const cues = {
+    diceA:"dice-roll-1.wav", diceB:"dice-roll-2.wav",
     limit:"bass-boost-drop.mp3", loss:"epic-fail-funny.mp3",
     winA:"counter-terrorists-win.mp3", winB:"terrorist-wins.mp3",
     ...Object.fromEntries(cardCues.map(key => [key, `${key}.wav`]))
@@ -95,8 +96,10 @@ const GameSound = (() => {
   }
   function update(game, seat, myTurn) {
     const remaining = game.counts.reduce((sum, count) => sum + count, 0);
+    const diceRound = game.dice?.round;
+    const diceRolls = game.dice?.rolls.filter(Boolean).length ?? 0;
     const last = previous;
-    previous = {deal:game.number, phase:game.phase, remaining, myTurn, scores:[...game.scores]};
+    previous = {deal:game.number, phase:game.phase, remaining, diceRound, diceRolls, myTurn, scores:[...game.scores]};
     const reached = last && game.scores.some((score, i) => last.scores[i] < 30 && score >= 30);
     const outcome = last && last.phase !== "over" && game.phase === "over" && seat !== null
       ? (game.winningTeam === seat % 2 ? "win" : "loss") : null;
@@ -104,12 +107,19 @@ const GameSound = (() => {
     const now = audio.currentTime + .01;
     const played = last?.deal === game.number && last.remaining > remaining;
     const cardDuration = played ? playCardCue(now) : 0;
+    const rolled = last && diceRolls > (last.diceRound === diceRound ? last.diceRolls : 0);
+    let diceDuration = 0;
+    if (rolled) {
+      const first = (diceRound + diceRolls) % 2 ? "diceB" : "diceA";
+      diceDuration = playCue(first, now, .50) || playCue(first === "diceA" ? "diceB" : "diceA", now, .50);
+    }
     const firstWin = outcome === "win" && Math.random() < .5 ? "winA" : "winB";
     const victory = buffers.has(firstWin) ? firstWin : firstWin === "winA" ? "winB" : "winA";
     const finish = outcome ? playCue(outcome === "win" ? victory : "loss", now, .70) : 0;
     if (reached) playCue("limit", now + (finish ? finish + .1 : .05), .45);
     if (myTurn && (!last?.myTurn || last.deal !== game.number || last.phase === "trump") && seat !== null) {
-      const start = cardDuration ? now + Math.min(cardDuration + .02, .26) : now;
+      const delay = cardDuration ? Math.min(cardDuration + .02, .26) : Math.min(diceDuration, .55);
+      const start = now + delay;
       tone(523.25, 523.25, start, .23, .065);
       tone(659.25, 659.25, start + .10, .27, .050);
     }

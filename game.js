@@ -4,6 +4,7 @@ const FortyOne = (() => {
   const deck = Object.freeze(suits.flatMap(s => Array.from({length: 13}, (_, i) => s + (i + 2))));
   const symbols = { s: "♠", h: "♥", c: "♣", d: "♦" };
   const suitNames = { c: "Крести", h: "Черви", s: "Пики", d: "Буби" };
+  const diceResultDelay = 4500;
   const next = seat => (seat + 1) % 4;
   const suit = card => card[0];
   const rank = card => Number(card.slice(1));
@@ -121,7 +122,7 @@ const FortyOne = (() => {
     const {hands, ...rest} = g;
     return {...rest, pause: g.pause ?? null, hand: seat === null ? [] : [...hands[seat]].sort(compareCards), counts: hands.map(h => h.length)};
   }
-  return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, shuffle, deal, startDice, diceLeaders,
+  return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, shuffle, deal, startDice, diceLeaders, diceResultDelay,
     finishDice, legal, winner, act, collect, matchWinner, view};
 })();
 if (typeof module !== "undefined") module.exports = FortyOne;

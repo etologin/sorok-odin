@@ -141,7 +141,8 @@ function getMatch(db, id) {
 }
 
 async function matchUpdate(db, match, game) {
-  const collectAt = timedPhase(game) ? (match.collect_at || Date.now() + trickDelay) : 0;
+  const delay = game.phase === "roll-result" ? Game.diceResultDelay : trickDelay;
+  const collectAt = timedPhase(game) ? (match.collect_at || Date.now() + delay) : 0;
   const result = await db.prepare(`UPDATE ranked_matches SET game = ?, collect_at = ?, winner = ?, version = version + 1
     WHERE id = ? AND version = ?`).bind(JSON.stringify(game), collectAt, game.winningTeam, match.id, match.version).run();
   return result.meta.changes > 0;

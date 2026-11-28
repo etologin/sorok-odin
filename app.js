@@ -1341,6 +1341,7 @@
     clearTimeout(timer?.id);
     const collect = game.phase === "trick" || game.phase === "roll-result";
     if (!collect && !(bot && ["roll","trump","bid","play"].includes(game.phase))) {timer = null; return;}
+    const delay = game.phase === "roll-result" ? G.diceResultDelay : collect ? 1300 : Math.max(620, delayUntil - Date.now());
     const id = setTimeout(() => {
       timer = null;
       if (game !== scheduled || revision !== scheduledRevision || game.pause) return;
@@ -1349,7 +1350,7 @@
         else G.collect(game, seats.map(displayName));
         gameChanged();
       } else if (isBot(game.turn, game)) applyAction(game.turn, TableBot.choose(G.view(game, game.turn)));
-    }, collect ? 1300 : Math.max(620, delayUntil - Date.now()));
+    }, delay);
     timer = {id, game:scheduled, revision:scheduledRevision, bot, delayUntil};
   }
   function action(type,value) {
