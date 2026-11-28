@@ -3,8 +3,14 @@ const TableBot = ((G, trained) => {
   const seats = [0, 1, 2, 3];
   const next = seat => (seat + 1) % 4;
   const partner = seat => (seat + 2) % 4;
-  const cost = (card, trump) => G.rank(card) + (G.suit(card) === trump ? 15 : 0);
   const dot = (features, weights) => features.reduce((sum, value, i) => sum + value * weights[i], 0);
+  const idOf = Object.fromEntries(G.deck.map((card, id) => [card, id]));
+  const suitOf = G.deck.map(card => G.suits.indexOf(G.suit(card)));
+  const rankOf = G.deck.map(G.rank);
+  const bitOf = rankOf.map(rank => 1 << (rank - 2));
+  const fullSuit = (1 << 13) - 1;
+  const cardCost = (card, trump) => rankOf[card] + (suitOf[card] === trump ? 12 : 0);
+  const beats = (card, top, trump) => suitOf[card] === suitOf[top] ? card > top : suitOf[card] === trump;
 
   function handFeatures(hand, trump) {
     const lengths = [0, 0, 0, 0];
@@ -55,85 +61,211 @@ const TableBot = ((G, trained) => {
     return candidate;
   }
 
-  // Sample only cards and suit restrictions that can be inferred from public play.
-  function possibleDeals(table, limit) {
-    const known = new Set(table.hand);
-    const voids = seats.map(() => new Set());
-    for (const trick of [...(table.played || []), table.trick]) {
-      if (!trick.length) continue;
-      const lead = G.suit(trick[0].card);
-      for (const {seat, card} of trick) {
-        known.add(card);
-        if (G.suit(card) !== lead) voids[seat].add(lead);
+  function publicCards(table) {
+    const hand = table.hand.map(card => idOf[card]);
+    const seen = new Set(hand), revealed = [[], [], [], []];
+    const voids = [0, 0, 0, 0], remaining = [fullSuit, fullSuit, fullSuit, fullSuit];
+    const trick = table.trick.map(({seat, card}) => ({seat, card:idOf[card]}));
+    for (const plays of [...(table.played || []), table.trick]) {
+      if (!plays.length) continue;
+      const lead = suitOf[idOf[plays[0].card]];
+      for (const play of plays) {
+        const card = idOf[play.card], suit = suitOf[card];
+        seen.add(card);
+        revealed[play.seat].push(card);
+        remaining[suit] &= ~bitOf[card];
+        if (suit !== lead) voids[play.seat] |= 1 << lead;
       }
     }
-    const pool = G.deck.filter(card => !known.has(card));
+    const pool = [];
+    for (let card = 0; card < G.deck.length; card++) if (!seen.has(card)) pool.push(card);
+    return {hand, voids, remaining, trick, pool, revealed};
+  }
+
+  // Each completion is built from the unseen deck and public failures to follow suit.
+  function possibleDeals(table, cards, limit) {
     const slots = table.counts.map((count, i) => i === table.turn ? 0 : count);
-    // A game saved by an older client may lack some of the already played cards.
-    slots.push(pool.length - slots.reduce((total, count) => total + count, 0));
+    slots.push(cards.pool.length - slots.reduce((total, count) => total + count, 0));
     if (slots[4] < 0) return [];
-    const candidates = Object.fromEntries(G.suits.map(suit => [suit,
-      [...seats, 4].filter(i => slots[i] > 0 && (i === 4 || !voids[i].has(suit)))
-    ]));
+    // The spare slot accounts for old saved games with incomplete trick history.
+    const candidates = G.suits.map((_, suit) => [...seats, 4].filter(i => slots[i] > 0 && (i === 4 || !(cards.voids[i] & 1 << suit))));
+    const order = (a, b) => candidates[suitOf[a]].length - candidates[suitOf[b]].length;
+    const hands = () => seats.map(i => i === table.turn ? [...cards.hand] : []).concat([[]]);
     const samples = [];
-    for (let attempt = 0; attempt < limit * 4 && samples.length < limit; attempt++) {
-      const ordered = G.shuffle(pool).sort((a,b) => candidates[G.suit(a)].length - candidates[G.suit(b)].length);
-      const hands = seats.map(i => i === table.turn ? table.hand : []);
-      const capacity = [...slots];
-      let possible = true;
-      for (const card of ordered) {
-        const group = candidates[G.suit(card)];
-        const available = group.reduce((sum, i) => sum + capacity[i], 0);
-        if (!available) {possible = false; break;}
-        let slot = Math.floor(Math.random() * available);
-        const i = group.find(i => (slot -= capacity[i]) < 0);
-        capacity[i]--;
-        if (i !== 4) hands[i].push(card);
+    if (cards.pool.length <= 8) {
+      const ordered = [...cards.pool].sort(order), sample = hands(), capacity = [...slots];
+      function complete(index) {
+        if (index === ordered.length) {samples.push(sample.slice(0, 4).map(hand => [...hand])); return;}
+        const card = ordered[index];
+        for (const seat of candidates[suitOf[card]]) {
+          if (!capacity[seat]) continue;
+          capacity[seat]--;
+          sample[seat].push(card);
+          complete(index + 1);
+          sample[seat].pop();
+          capacity[seat]++;
+          if (samples.length > limit) return;
+        }
       }
-      if (possible) samples.push(hands);
+      complete(0);
+      if (samples.length <= limit) return samples;
+      samples.length = 0;
+    }
+    for (let attempt = 0; attempt < limit * 4 && samples.length < limit; attempt++) {
+      const ordered = G.shuffle(cards.pool).sort(order), sample = hands(), capacity = [...slots];
+      let valid = true;
+      for (const card of ordered) {
+        const group = candidates[suitOf[card]];
+        const available = group.reduce((sum, i) => sum + capacity[i], 0);
+        if (!available) {valid = false; break;}
+        let slot = Math.floor(Math.random() * available);
+        const seat = group.find(i => (slot -= capacity[i]) < 0);
+        capacity[seat]--;
+        sample[seat].push(card);
+      }
+      if (valid) samples.push(sample.slice(0, 4));
     }
     return samples;
   }
 
-  function policy(hand, trick, trump, seat, taken, bids) {
-    const options = G.legal(hand, trick);
-    if (options.length === 1) return options[0];
-    const need = taken[seat] < bids[seat], friend = partner(seat);
-    const friendNeeds = taken[friend] < bids[friend];
-    if (!trick.length) {
-      const lengths = Object.fromEntries(G.suits.map(suit => [suit, 0]));
-      for (const card of hand) lengths[G.suit(card)]++;
-      return best(options, card => {
-        const isTrump = G.suit(card) === trump, rank = G.rank(card);
-        if (!need) return -cost(card, trump) + (friendNeeds && !isTrump ? 2 : 0);
-        return rank + (rank === 14 ? 8 : 0) + (isTrump ? lengths[trump] - 4 : 3 - lengths[G.suit(card)]);
-      });
+  function dealWeight(table, cards, sample, weights) {
+    if (!weights) return 1;
+    const chooser = next(table.dealer);
+    let doubt = 0;
+    for (const seat of seats) {
+      if (seat === table.turn || sample[seat].length + cards.revealed[seat].length !== 13) continue;
+      const raised = table.bids[seat] > G.minBid(table.scores[seat]);
+      if (!raised && seat !== chooser) continue;
+      const hand = [...sample[seat], ...cards.revealed[seat]].map(id => G.deck[id]);
+      const strength = expectedTricks(hand, table.trump, weights);
+      if (raised) doubt += .2 * Math.max(0, table.bids[seat] - strength - .75);
+      if (seat === chooser) {
+        const strongest = Math.max(...G.suits.map(suit => expectedTricks(hand, suit, weights)));
+        doubt += .45 * (strongest - strength);
+      }
     }
-    const current = G.winner(trick, trump);
-    return best(options, card => {
-      const overtakes = G.winner([...trick, {seat, card}], trump) === seat;
-      const take = need && current !== friend ? 45 : need && !friendNeeds ? 12 : current % 2 !== seat % 2 ? 17 : -15;
-      return (overtakes ? take : 0) - cost(card, trump);
+    return .25 + .75 * Math.exp(-doubt);
+  }
+
+  function leading(trick, trump) {
+    let top = trick[0];
+    for (let i = 1; i < trick.length; i++) if (beats(trick[i].card, top.card, trump)) top = trick[i];
+    return top;
+  }
+
+  function pressure(bids, taken, left) {
+    return bids.map((bid, seat) => {
+      const short = bid - taken[seat];
+      return short > 0 && short <= left ? 1 + Math.min(1.4, G.value(bid) / 12) : 0;
     });
   }
 
-  function simulate(table, sample, trump, bids, candidate) {
-    const hands = sample.map(hand => [...hand]);
-    const taken = [...table.tricks];
-    let seat = table.turn, trick = [...table.trick], first = true;
+  function playCard(hand, table, seat, goal) {
+    if (hand.length === 1) return hand[0];
+    const {lead, top, winner, played, trump, remaining, voids} = table;
+    const friend = partner(seat), ownNeed = goal[seat], friendNeed = goal[friend];
+    let follows = false;
+    const held = [0, 0, 0, 0];
+    for (const card of hand) {
+      const suit = suitOf[card];
+      held[suit] |= bitOf[card];
+      if (played && suit === lead) follows = true;
+    }
+    let chosen, strongest = -Infinity;
+    for (const card of hand) {
+      const suit = suitOf[card], rank = rankOf[card];
+      if (follows && suit !== lead) continue;
+      const otherCards = remaining[suit] & ~held[suit];
+      const high = !(otherCards & ~((bitOf[card] << 1) - 1));
+      let value = -cardCost(card, trump) * .6 - (high ? 6 : 0);
+      if (!played) {
+        const trumpOutside = remaining[trump] & ~held[trump];
+        const enemyVoid = (voids[next(seat)] | voids[(seat + 3) % 4]) & 1 << suit;
+        const friendVoid = voids[friend] & 1 << suit;
+        const cutRisk = suit !== trump && trumpOutside && enemyVoid;
+        if (ownNeed) value += (rank + (high ? 13 : 0) - (cutRisk ? 16 : 0)) * Math.min(1.7, ownNeed);
+        if (friendNeed && suit !== trump) {
+          value += (friendVoid && trumpOutside && !enemyVoid ? 13 : 4) * friendNeed / (1 + ownNeed);
+        }
+      } else if (beats(card, top, trump)) {
+        const friendWinning = winner === friend;
+        const gain = friendWinning ? (ownNeed - friendNeed) * 12 - 9 : 9 + ownNeed * 14 + goal[winner] * 7;
+        value += gain * (played === 3 || high ? 1 : .63);
+      }
+      if (value > strongest) {strongest = value; chosen = card;}
+    }
+    return chosen;
+  }
+
+  function simulate(table, cards, sample, trump, bids, candidate, opening = table.turn) {
+    const hands = sample.map(hand => [...hand]), taken = [...table.tricks];
+    const top = leading(cards.trick, trump);
+    const play = {lead:suitOf[cards.trick[0]?.card], top:top?.card, winner:top?.seat, played:cards.trick.length, trump,
+      remaining:[...cards.remaining], voids:[...cards.voids]};
+    let seat = opening;
+    let goal = pressure(bids, taken, hands[seat].length);
+    let first = true;
     while (hands[seat].length) {
       const hand = hands[seat];
-      const card = first && candidate ? candidate : policy(hand, trick, trump, seat, taken, bids);
+      const card = first && candidate !== undefined ? candidate : playCard(hand, play, seat, goal);
       first = false;
       hand.splice(hand.indexOf(card), 1);
-      trick.push({seat, card});
-      if (trick.length === 4) {
-        seat = G.winner(trick, trump);
+      const suit = suitOf[card];
+      play.remaining[suit] &= ~bitOf[card];
+      if (!play.played) play.lead = suit;
+      else if (suit !== play.lead) play.voids[seat] |= 1 << play.lead;
+      if (!play.played || beats(card, play.top, trump)) {play.top = card; play.winner = seat;}
+      if (++play.played === 4) {
+        seat = play.winner;
         taken[seat]++;
-        trick = [];
+        play.played = 0;
+        goal = pressure(bids, taken, hands[seat].length);
       } else seat = next(seat);
     }
     return taken;
+  }
+
+  function publicMove(table, cards, trump, bids) {
+    const top = leading(cards.trick, trump);
+    return G.deck[playCard(cards.hand, {lead:suitOf[cards.trick[0]?.card], top:top?.card, winner:top?.seat,
+      played:cards.trick.length, trump, remaining:cards.remaining, voids:cards.voids},
+    table.turn, pressure(bids, table.tricks, cards.hand.length))];
+  }
+
+  // Solve short endings inside one hypothetical deal at a time. Both pairs optimize the match result.
+  function finishValue(table, cards, sample, trump, candidate, grade) {
+    const hands = sample.map(hand => [...hand]), taken = [...table.tricks];
+    const team = table.turn % 2;
+    function play(seat, card, lead, top, winner, played, low, high) {
+      if (!played || beats(card, top, trump)) {top = card; winner = seat;}
+      if (played < 3) return search(next(seat), played ? lead : suitOf[card], top, winner, played + 1, low, high);
+      taken[winner]++;
+      const value = search(winner, undefined, undefined, undefined, 0, low, high);
+      taken[winner]--;
+      return value;
+    }
+    function search(seat, lead, top, winner, played, low, high) {
+      const hand = hands[seat];
+      if (!hand.length) return grade(taken);
+      const follow = hand.some(card => suitOf[card] === lead);
+      const ally = seat % 2 === team;
+      let value = ally ? -Infinity : Infinity;
+      for (let i = 0; i < hand.length; i++) {
+        const card = hand[i];
+        if (follow && suitOf[card] !== lead) continue;
+        hand.splice(i, 1);
+        const result = play(seat, card, lead, top, winner, played, low, high);
+        hand.splice(i, 0, card);
+        if (ally) {value = Math.max(value, result); low = Math.max(low, value);}
+        else {value = Math.min(value, result); high = Math.min(high, value);}
+        if (low >= high) break;
+      }
+      return value;
+    }
+    const {turn} = table;
+    const top = leading(cards.trick, trump);
+    hands[turn].splice(hands[turn].indexOf(candidate), 1);
+    return play(turn, candidate, suitOf[cards.trick[0]?.card], top?.card, top?.seat, cards.trick.length, -Infinity, Infinity);
   }
 
   function outcome(table, bids, model) {
@@ -157,14 +289,48 @@ const TableBot = ((G, trained) => {
     };
   }
 
+  function chooseBid(table, cards, samples, bids, trump, model, evaluation) {
+    const {turn, hand} = table;
+    const minimum = bids[turn], weights = model?.tricks;
+    if (!samples.length) return minimum;
+    const estimate = weights ? expectedTricks(hand, table.trump, weights) : 4;
+    const maximum = Math.min(13, Math.max(minimum, Math.ceil(estimate + 2)));
+    const opening = next(table.dealer);
+    const forecasts = samples.map(sample => bids.map((bid, seat) => {
+      if (seat === turn || table.bids[seat] !== null || !weights) return bid;
+      const estimate = expectedTricks(sample[seat].map(id => G.deck[id]), table.trump, weights);
+      return Math.max(bid, Math.min(13, Math.floor(estimate + .25)));
+    }));
+    const scorers = new Map();
+    return best(Array.from({length:maximum - minimum + 1}, (_, i) => minimum + i), bid => {
+      let total = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const proposed = forecasts[i].map((forecast, seat) => seat === turn ? bid : forecast);
+        if (proposed.reduce((sum, value) => sum + G.value(value), 0) < 11) {total -= .25; continue;}
+        const key = proposed.reduce((mask, value, seat) => mask | (value << (seat * 4)), 0);
+        if (!scorers.has(key)) scorers.set(key, outcome(table, proposed, evaluation));
+        const taken = simulate(table, cards, samples[i], trump, proposed, undefined, opening);
+        total += scorers.get(key)(taken);
+      }
+      const overbid = Math.max(0, bid - Math.max(minimum, estimate + .5));
+      return total / samples.length - .18 * bid - (model?.bidWeight ?? 0) * overbid;
+    });
+  }
+
   function choose(table, {model = trained, sampleLimit} = {}) {
     const {hand, turn, phase, trump, trick} = table;
     if (phase === "roll") return {type:phase};
     const bids = table.bids.map((bid, i) => bid ?? G.minBid(table.scores[i]));
-    const minimum = bids[turn];
-    const options = phase === "play" ? G.legal(hand, trick) : [];
+    const friend = partner(turn), trumpId = G.suits.indexOf(trump);
+    let options = phase === "play" ? G.legal(hand, trick) : [];
+    if (phase === "play" && trick.length === 3 && table.tricks[turn] >= bids[turn]
+        && table.tricks[friend] < bids[friend] && G.winner(trick, trump) === friend) {
+      const pass = options.filter(card => G.winner([...trick, {seat:turn, card}], trump) === friend);
+      if (pass.length) options = pass;
+    }
     if (options.length === 1) return {type:phase, value:options[0]};
-    const samples = possibleDeals(table, sampleLimit ?? (phase === "play" && hand.length > 8 ? 12 : 20));
+    const cards = publicCards(table);
+    const samples = possibleDeals(table, cards, sampleLimit ?? (phase === "play" && hand.length > 8 ? 18 : 26));
     const evaluation = model?.position && model.mix
       ? {...model, initial:Math.tanh(dot(positionFeatures(table.scores, turn % 2), model.position) / 2)} : null;
     if (phase === "trump") {
@@ -172,39 +338,33 @@ const TableBot = ((G, trained) => {
         const strength = hand.reduce((sum, card) => sum + (G.suit(card) === suit ? 1 + G.rank(card) / 18 : 0), 0);
         const learned = model?.tricks ? expectedTricks(hand, suit, model.tricks) * (model.trumpWeight ?? 0) : 0;
         return samples.reduce((sum, sample) => {
-          const taken = simulate(table, sample, suit, bids);
-          return sum + taken[turn] + .46 * taken[partner(turn)];
+          const taken = simulate(table, cards, sample, G.suits.indexOf(suit), bids);
+          return sum + taken[turn] + .6 * taken[friend];
         }, strength + learned * Math.max(1, samples.length));
       });
       return {type:phase, value};
     }
     if (phase === "bid") {
-      if (!samples.length) return {type:phase, value:minimum};
-      const opening = {...table, turn:next(table.dealer)};
-      const results = samples.map(sample => simulate(opening, sample, trump, bids));
-      const lastBidder = table.bids.filter(bid => bid === null).length === 1;
-      const committed = table.bids.reduce((sum, bid) => sum + (bid === null ? 0 : G.value(bid)), 0);
-      const estimate = model?.tricks ? expectedTricks(hand, trump, model.tricks) : 0;
-      const value = best(Array.from({length:14 - minimum}, (_, i) => i + minimum), bid => {
-        if (lastBidder && committed + G.value(bid) < 11) return -.25;
-        const proposed = bids.map((b, i) => i === turn ? bid : b);
-        const overbid = Math.max(0, bid - Math.max(minimum, estimate + .5));
-        const score = outcome(table, proposed, evaluation);
-        return results.reduce((sum, taken) => sum + score(taken), 0) / results.length
-          - .18 * bid - (model?.bidWeight ?? 0) * overbid;
-      });
-      return {type:phase, value};
+      return {type:phase, value:chooseBid(table, cards, samples, bids, trumpId, model, evaluation)};
     }
-    if (!samples.length) return {type:phase, value:policy(hand, trick, trump, turn, table.tricks, bids)};
+    if (!samples.length) {
+      const safe = publicMove(table, cards, trumpId, bids);
+      return {type:phase, value:options.includes(safe) ? safe : options.at(-1)};
+    }
     const score = outcome(table, bids, evaluation);
-    const value = best(options, card => samples.reduce((sum, sample) => {
-      const taken = simulate(table, sample, trump, bids, card);
-      return sum + score(taken) + .1 * (taken[turn] + taken[partner(turn)]);
-    }, 0) / samples.length - .012 * cost(card, trump));
+    const grade = taken => score(taken) + .14 * (Math.min(bids[turn], taken[turn]) + Math.min(bids[friend], taken[friend]));
+    const weights = samples.map(sample => dealWeight(table, cards, sample, model?.tricks));
+    const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+    const value = best(options, card => samples.reduce((sum, sample, i) => {
+      const id = idOf[card];
+      const result = hand.length <= 2 ? finishValue(table, cards, sample, trumpId, id, grade)
+        : grade(simulate(table, cards, sample, trumpId, bids, id));
+      return sum + weights[i] * result;
+    }, 0) / totalWeight - .012 * cardCost(idOf[card], trumpId));
     return {type:phase, value};
   }
   function trainingAction(table, weights, aggression, exploration) {
-    const {hand, turn, phase, trump, trick, bids, tricks, scores} = table;
+    const {hand, turn, phase, trump, trick, bids, scores} = table;
     if (phase === "roll") return {type:phase};
     if (phase === "trump") return {type:phase, value:Math.random() < exploration ? G.shuffle(G.suits)[0]
       : best(G.suits, suit => expectedTricks(hand, suit, weights))};
@@ -215,7 +375,7 @@ const TableBot = ((G, trained) => {
     }
     const options = G.legal(hand, trick);
     const value = options.length > 1 && Math.random() < exploration ? options[Math.floor(Math.random() * options.length)]
-      : policy(hand, trick, trump, turn, tricks, bids);
+      : publicMove(table, publicCards(table), G.suits.indexOf(trump), bids);
     return {type:phase, value};
   }
 

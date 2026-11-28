@@ -56,7 +56,8 @@ function tick(state, now) {
   if (game.phase === "roll-result") Game.finishDice(game);
   else if (game.phase === "trick") Game.collect(game, seats.map(i => label(state, i)));
   else if (["roll", "trump", "bid", "play"].includes(game.phase) && botSeats(state, now).includes(game.turn)) {
-    return move(state, game.turn, Bot.choose(Game.view(game, game.turn), {model:globalThis.FortyOneBotModel, sampleLimit:3}), now);
+    const view = Game.view(game, game.turn);
+    return move(state, game.turn, Bot.choose(view, {model:globalThis.FortyOneBotModel, sampleLimit:12}), now);
   } else return false;
   touch(state, now);
   return true;
