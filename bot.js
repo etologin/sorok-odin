@@ -1,9 +1,50 @@
 "use strict";
-const TableBot = (G => {
+const TableBot = ((G, trained) => {
   const seats = [0, 1, 2, 3];
   const next = seat => (seat + 1) % 4;
   const partner = seat => (seat + 2) % 4;
   const cost = (card, trump) => G.rank(card) + (G.suit(card) === trump ? 15 : 0);
+  const dot = (features, weights) => features.reduce((sum, value, i) => sum + value * weights[i], 0);
+
+  function handFeatures(hand, trump) {
+    const lengths = [0, 0, 0, 0];
+    const trumps = new Set();
+    let trumpHonors = 0, otherAces = 0, otherKings = 0, otherQueens = 0;
+    for (const card of hand) {
+      const suit = G.suit(card), rank = G.rank(card);
+      lengths[G.suits.indexOf(suit)]++;
+      if (suit === trump) {
+        trumps.add(rank);
+        trumpHonors += Math.max(0, rank - 10) / 4;
+      } else if (rank === 14) otherAces++;
+      else if (rank === 13) otherKings++;
+      else if (rank === 12) otherQueens++;
+    }
+    let topTrumps = 0;
+    while (trumps.has(14 - topTrumps)) topTrumps++;
+    const sides = lengths.filter((_, i) => G.suits[i] !== trump);
+    const shortages = sides.reduce((total, count) => total + Math.max(0, 2 - count), 0);
+    const longSuit = Math.max(...sides);
+    return [1, trumps.size, trumpHonors, topTrumps, otherAces, otherKings, otherQueens,
+      shortages, shortages * trumps.size / 4, Math.max(0, longSuit - 4)];
+  }
+
+  function positionFeatures(scores, team) {
+    function pair(index) {
+      const high = Math.max(scores[index], scores[index + 2]), low = Math.min(scores[index], scores[index + 2]);
+      const lead = Math.min(41, high), support = Math.min(41, low);
+      return [lead / 41, support / 41, Math.tanh((low - 1) / 8), Math.max(0, high - 41) / (25 + Math.max(0, high - 41)),
+        Math.max(0, (41 - lead) + Math.max(0, 1 - low)) / 41,
+        Math.max(0, lead - 24) / 17 * Math.max(0, 1 - low) / (12 + Math.max(0, 1 - low)),
+        Math.tanh((high - 32) / 9) * Math.tanh((low - 1) / 9)];
+    }
+    const rival = pair(1 - team);
+    return pair(team).map((value, i) => value - rival[i]);
+  }
+
+  function expectedTricks(hand, trump, weights) {
+    return Math.max(0, Math.min(13, dot(handFeatures(hand, trump), weights)));
+  }
 
   function best(options, score) {
     let candidate = options[0], highest = score(candidate);
@@ -95,29 +136,45 @@ const TableBot = (G => {
     return taken;
   }
 
-  function outcome(table, bids, taken) {
+  function outcome(table, bids, model) {
     const team = table.turn % 2;
-    const delta = bids.map((bid,i) => G.value(bid) * (taken[i] >= bid ? 1 : -1));
-    const winner = G.matchWinner(table.scores.map((score,i) => score + delta[i]));
-    return delta.reduce((total, score, i) => total + (i % 2 === team ? score : -score), 0)
-      + (winner === null ? 0 : winner === team ? 100 : -100);
+    const points = bids.map(G.value);
+    const byContracts = [];
+    return taken => {
+      const made = bids.reduce((mask, bid, i) => taken[i] >= bid ? mask | 1 << i : mask, 0);
+      if (byContracts[made] !== undefined) return byContracts[made];
+      const delta = points.map((value, i) => made & 1 << i ? value : -value);
+      const scores = table.scores.map((score, i) => score + delta[i]);
+      const winner = G.matchWinner(scores);
+      let result = delta.reduce((total, score, i) => total + (i % 2 === team ? score : -score), 0)
+        + (winner === null ? 0 : winner === team ? 100 : -100);
+      if (model) {
+        const value = winner === null ? Math.tanh(dot(positionFeatures(scores, team), model.position) / 2) : winner === team ? 1 : -1;
+        result = (1 - model.mix) * result + model.mix * 100 * (value - model.initial);
+      }
+      byContracts[made] = result;
+      return result;
+    };
   }
 
-  function choose(table) {
+  function choose(table, {model = trained, sampleLimit} = {}) {
     const {hand, turn, phase, trump, trick} = table;
     if (phase === "roll") return {type:phase};
     const bids = table.bids.map((bid, i) => bid ?? G.minBid(table.scores[i]));
     const minimum = bids[turn];
     const options = phase === "play" ? G.legal(hand, trick) : [];
     if (options.length === 1) return {type:phase, value:options[0]};
-    const samples = possibleDeals(table, phase === "play" && hand.length > 8 ? 12 : 20);
+    const samples = possibleDeals(table, sampleLimit ?? (phase === "play" && hand.length > 8 ? 12 : 20));
+    const evaluation = model?.position && model.mix
+      ? {...model, initial:Math.tanh(dot(positionFeatures(table.scores, turn % 2), model.position) / 2)} : null;
     if (phase === "trump") {
       const value = best(G.suits, suit => {
         const strength = hand.reduce((sum, card) => sum + (G.suit(card) === suit ? 1 + G.rank(card) / 18 : 0), 0);
+        const learned = model?.tricks ? expectedTricks(hand, suit, model.tricks) * (model.trumpWeight ?? 0) : 0;
         return samples.reduce((sum, sample) => {
           const taken = simulate(table, sample, suit, bids);
           return sum + taken[turn] + .46 * taken[partner(turn)];
-        }, strength);
+        }, strength + learned * Math.max(1, samples.length));
       });
       return {type:phase, value};
     }
@@ -127,20 +184,42 @@ const TableBot = (G => {
       const results = samples.map(sample => simulate(opening, sample, trump, bids));
       const lastBidder = table.bids.filter(bid => bid === null).length === 1;
       const committed = table.bids.reduce((sum, bid) => sum + (bid === null ? 0 : G.value(bid)), 0);
+      const estimate = model?.tricks ? expectedTricks(hand, trump, model.tricks) : 0;
       const value = best(Array.from({length:14 - minimum}, (_, i) => i + minimum), bid => {
         if (lastBidder && committed + G.value(bid) < 11) return -.25;
         const proposed = bids.map((b, i) => i === turn ? bid : b);
-        return results.reduce((sum, taken) => sum + outcome(table, proposed, taken), 0) / results.length - .18 * bid;
+        const overbid = Math.max(0, bid - Math.max(minimum, estimate + .5));
+        const score = outcome(table, proposed, evaluation);
+        return results.reduce((sum, taken) => sum + score(taken), 0) / results.length
+          - .18 * bid - (model?.bidWeight ?? 0) * overbid;
       });
       return {type:phase, value};
     }
     if (!samples.length) return {type:phase, value:policy(hand, trick, trump, turn, table.tricks, bids)};
+    const score = outcome(table, bids, evaluation);
     const value = best(options, card => samples.reduce((sum, sample) => {
       const taken = simulate(table, sample, trump, bids, card);
-      return sum + outcome(table, bids, taken) + .1 * (taken[turn] + taken[partner(turn)]);
+      return sum + score(taken) + .1 * (taken[turn] + taken[partner(turn)]);
     }, 0) / samples.length - .012 * cost(card, trump));
     return {type:phase, value};
   }
-  return {choose};
-})(typeof module === "undefined" ? FortyOne : require("./game.js"));
+  function trainingAction(table, weights, aggression, exploration) {
+    const {hand, turn, phase, trump, trick, bids, tricks, scores} = table;
+    if (phase === "roll") return {type:phase};
+    if (phase === "trump") return {type:phase, value:Math.random() < exploration ? G.shuffle(G.suits)[0]
+      : best(G.suits, suit => expectedTricks(hand, suit, weights))};
+    if (phase === "bid") {
+      const aim = expectedTricks(hand, trump, weights) + aggression + (Math.random() - .5) * exploration * 6;
+      const value = Math.max(G.minBid(scores[turn]), Math.min(13, Math.floor(aim + .22)));
+      return {type:phase, value};
+    }
+    const options = G.legal(hand, trick);
+    const value = options.length > 1 && Math.random() < exploration ? options[Math.floor(Math.random() * options.length)]
+      : policy(hand, trick, trump, turn, tricks, bids);
+    return {type:phase, value};
+  }
+
+  return {choose, handFeatures, positionFeatures, trainingAction};
+})(typeof module === "undefined" ? FortyOne : require("./game.js"),
+  typeof module === "undefined" ? globalThis.FortyOneBotModel : null);
 if (typeof module !== "undefined") module.exports = TableBot;
