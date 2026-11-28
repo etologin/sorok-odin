@@ -262,10 +262,11 @@ const RoomNetwork = (() => {
     return {
       get id() {return peerId;},
       call: (id, stream) => peer?.open ? peer.call(id, stream) : null,
-      advertiseVoice(joined, mic) {
+      advertiseVoice(joined, mic, listening) {
         identity.voice = joined;
         identity.mic = mic;
-        link?.send({kind:"voice", joined, mic});
+        identity.listening = listening;
+        link?.send({kind:"voice", joined, mic, listening});
       },
       ratingTicket(ticket) {
         identity.ratingTicket = ticket;

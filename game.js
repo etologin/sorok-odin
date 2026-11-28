@@ -1,6 +1,7 @@
 "use strict";
 const FortyOne = (() => {
   const suits = ["c", "h", "s", "d"];
+  const deck = Object.freeze(suits.flatMap(s => Array.from({length: 13}, (_, i) => s + (i + 2))));
   const symbols = { s: "♠", h: "♥", c: "♣", d: "♦" };
   const suitNames = { c: "Крести", h: "Черви", s: "Пики", d: "Буби" };
   const next = seat => (seat + 1) % 4;
@@ -19,13 +20,42 @@ const FortyOne = (() => {
     }
     return shuffled;
   }
-  function deal(old) {
-    const dealer = old ? next(old.dealer) : Math.floor(Math.random() * 4);
-    const deck = shuffle(suits.flatMap(s => Array.from({length: 13}, (_, i) => s + (i + 2))));
-    const hands = Array.from({length: 4}, (_, i) => deck.slice(i * 13, i * 13 + 13).sort(compareCards));
-    return { hands, dealer, turn: next(dealer), phase: "trump", trump: null,
+  function randomBelow(max) {
+    const byte = new Uint8Array(1), limit = 256 - 256 % max;
+    do {crypto.getRandomValues(byte);} while (byte[0] >= limit);
+    return byte[0] % max;
+  }
+  function round(old, dealer, hands) {
+    return { hands, dealer, turn: dealer === null ? null : next(dealer), phase: "trump", trump: null,
       bids: Array(4).fill(null), tricks: [0,0,0,0], scores: old ? [...old.scores] : [0,0,0,0],
-      number: old ? old.number + 1 : 1, trick: [], delta: [], winningTeam: null, history: old?.history ?? [] };
+      number: old ? old.number + 1 : 1, trick: [], played: [], delta: [], winningTeam: null, history: old?.history ?? [] };
+  }
+  function deal(old, firstDealer = null) {
+    const dealer = old ? next(old.dealer) : firstDealer ?? randomBelow(4);
+    const shuffled = shuffle(deck);
+    const hands = Array.from({length: 4}, (_, i) => shuffled.slice(i * 13, i * 13 + 13).sort(compareCards));
+    return round(old, dealer, hands);
+  }
+  function startDice() {
+    const turn = randomBelow(4);
+    const order = Array.from({length:4}, (_, i) => (turn + i) % 4);
+    return {...round(null, null, [[], [], [], []]), turn, phase:"roll",
+      dice:{order, rolls:[null, null, null, null], last:null, round:1}};
+  }
+  function diceLeaders(dice) {
+    const sum = seat => dice.rolls[seat][0] + dice.rolls[seat][1];
+    const highest = Math.max(...dice.order.map(sum));
+    return dice.order.filter(seat => sum(seat) === highest);
+  }
+  function finishDice(g) {
+    if (g.pause || g.phase !== "roll-result") return;
+    const leaders = diceLeaders(g.dice);
+    if (leaders.length === 1) Object.assign(g, deal(null, leaders[0]), {dice:null});
+    else {
+      g.turn = leaders[0];
+      g.phase = "roll";
+      g.dice = {order:leaders, rolls:[null, null, null, null], last:null, round:g.dice.round + 1};
+    }
   }
 
   function legal(hand, trick) {
@@ -42,7 +72,13 @@ const FortyOne = (() => {
   function act(g, seat, action) {
     if (g.pause || !action || seat !== g.turn || action.type !== g.phase) return false;
     const pick = action.value;
-    if (g.phase === "trump" && suits.includes(pick)) {
+    if (g.phase === "roll") {
+      g.dice.rolls[seat] = [randomBelow(6) + 1, randomBelow(6) + 1];
+      g.dice.last = seat;
+      const nextSeat = g.dice.order.find(i => g.dice.rolls[i] === null);
+      if (nextSeat === undefined) g.phase = "roll-result";
+      else g.turn = nextSeat;
+    } else if (g.phase === "trump" && suits.includes(pick)) {
       g.trump = pick;
       g.phase = "bid";
     } else if (g.phase === "bid" && Number.isInteger(pick) && pick >= minBid(g.scores[seat]) && pick <= 13) {
@@ -64,43 +100,28 @@ const FortyOne = (() => {
   }
   function collect(g, names) {
     if (g.pause || g.phase !== "trick") return;
+    (g.played ??= []).push(g.trick);
     g.trick = [];
     if (g.hands[0].length) { g.phase = "play"; return; }
     g.delta = g.bids.map((b, i) => value(b) * (g.tricks[i] >= b ? 1 : -1));
     g.scores = g.scores.map((s, i) => s + g.delta[i]);
     g.history ??= [];
     g.history.push({number:g.number, names, bids:[...g.bids], tricks:[...g.tricks], delta:[...g.delta], scores:[...g.scores]});
-    const totals = [0, 1].map(i => {
-      const a = g.scores[i], b = g.scores[i + 2];
-      return Math.max(a, b) >= 41 && Math.min(a, b) > 0 ? a + b : -Infinity;
-    });
-    g.winningTeam = totals[0] === totals[1] ? null : Number(totals[1] > totals[0]);
+    g.winningTeam = matchWinner(g.scores);
     g.phase = g.winningTeam === null ? "result" : "over";
   }
-  function bot(g) {
-    const hand = g.hands[g.turn];
-    if (g.phase === "trump") {
-      const weight = s => hand.filter(c => suit(c) === s).reduce((n, c) => n + 1 + rank(c) / 16, 0);
-      return {type: g.phase, value: [...suits].sort((a, b) => weight(b) - weight(a))[0]};
-    }
-    if (g.phase === "bid") {
-      const estimate = hand.reduce((n, c) => n + Math.max(0, rank(c) - 10) / 4.5
-        + (suit(c) === g.trump ? 0.42 : 0), 0);
-      return {type: g.phase, value: Math.min(13, Math.max(minBid(g.scores[g.turn]), Math.round(estimate)))};
-    }
-    const cost = c => rank(c) + (suit(c) === g.trump ? 16 : 0);
-    const options = [...legal(hand, g.trick)].sort((a,b) => cost(a) - cost(b));
-    let pick = options[0];
-    if (!g.trick.length) pick = options.find(c => rank(c) === 14) || pick;
-    else if (winner(g.trick, g.trump) % 2 !== g.turn % 2) {
-      pick = options.find(card => winner([...g.trick, {seat: g.turn, card}], g.trump) === g.turn) || pick;
-    }
-    return {type: g.phase, value: pick};
+  function matchWinner(scores) {
+    const totals = [0, 1].map(i => {
+      const a = scores[i], b = scores[i + 2];
+      return Math.max(a, b) >= 41 && Math.min(a, b) > 0 ? a + b : -Infinity;
+    });
+    return totals[0] === totals[1] ? null : Number(totals[1] > totals[0]);
   }
   function view(g, seat) {
     const {hands, ...rest} = g;
     return {...rest, pause: g.pause ?? null, hand: seat === null ? [] : [...hands[seat]].sort(compareCards), counts: hands.map(h => h.length)};
   }
-  return {suits, symbols, suitNames, suit, rank, face, value, minBid, shuffle, deal, legal, winner, act, collect, bot, view};
+  return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, shuffle, deal, startDice, diceLeaders,
+    finishDice, legal, winner, act, collect, matchWinner, view};
 })();
 if (typeof module !== "undefined") module.exports = FortyOne;

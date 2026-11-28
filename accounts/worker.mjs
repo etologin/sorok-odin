@@ -127,7 +127,7 @@ async function createMatch(db, body, account) {
   if (roster.some(player => !player) || new Set(roster.map(player => player.id)).size !== 4) {
     throw new ApiError(409, "Для рейтинга нужны четыре разных аккаунта. Если кто-то вошёл недавно, пусть переподключится к комнате.");
   }
-  const newGame = Game.deal(null);
+  const newGame = body.dice === true ? Game.startDice() : Game.deal(null);
   await db.prepare(`INSERT INTO ranked_matches (id, room, host_seat, roster, names, game)
     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`).bind(id, room, hostSeat,
     JSON.stringify(roster.map(player => player.id)), JSON.stringify(roster.map(player => player.login)), JSON.stringify(newGame)).run();
@@ -139,10 +139,14 @@ function getMatch(db, id) {
 }
 
 async function matchUpdate(db, match, game) {
-  const collectAt = game.phase === "trick" && !game.pause ? (match.collect_at || Date.now() + trickDelay) : 0;
+  const collectAt = timedPhase(game) ? (match.collect_at || Date.now() + trickDelay) : 0;
   const result = await db.prepare(`UPDATE ranked_matches SET game = ?, collect_at = ?, winner = ?, version = version + 1
     WHERE id = ? AND version = ?`).bind(JSON.stringify(game), collectAt, game.winningTeam, match.id, match.version).run();
   return result.meta.changes > 0;
+}
+
+function timedPhase(game) {
+  return !game.pause && ["trick", "roll-result"].includes(game.phase);
 }
 
 function matchView(match, game, seat, names) {
@@ -155,8 +159,9 @@ async function readMatch(db, match, account, body) {
   const seat = index < 0 ? null : index;
   const game = JSON.parse(match.game);
   if (body && seat === null) throw new ApiError(403, "Ты смотришь эту партию как зритель.");
-  if (game.phase === "trick" && !game.pause && match.collect_at <= Date.now()) {
-    Game.collect(game, names);
+  if (timedPhase(game) && match.collect_at <= Date.now()) {
+    if (game.phase === "roll-result") Game.finishDice(game);
+    else Game.collect(game, names);
     if (await matchUpdate(db, match, game)) match.version++;
     else return latestView(db, match.id, seat, names);
     return matchView(match, game, seat, names);

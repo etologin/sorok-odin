@@ -1,7 +1,12 @@
 "use strict";
 const GameSound = (() => {
   const button = document.getElementById("sound");
-  let audio, output, announcement, previous, forced = false, muted = false;
+  const cues = {
+    limit:"bass-boost-drop.mp3", loss:"epic-fail-funny.mp3",
+    winA:"counter-terrorists-win.mp3", winB:"terrorist-wins.mp3"
+  };
+  const buffers = new Map(), voices = new Set();
+  let audio, output, previous, forced = false, muted = false, nextLoad = 0;
   try {muted = localStorage.getItem("41-muted") === "true";} catch {}
 
   function paint() {
@@ -21,10 +26,16 @@ const GameSound = (() => {
         output = audio.createGain();
         output.connect(audio.destination);
         paint();
-        fetch("assets/obyzon.wav").then(response => {
-          if (!response.ok) throw new Error("Announcement unavailable");
-          return response.arrayBuffer();
-        }).then(data => audio.decodeAudioData(data)).then(buffer => {announcement = buffer;}).catch(() => {});
+      }
+      if (buffers.size < Object.keys(cues).length && Date.now() >= nextLoad) {
+        nextLoad = Date.now() + 30000;
+        for (const [key, file] of Object.entries(cues)) {
+          if (buffers.has(key)) continue;
+          fetch("assets/" + file).then(response => {
+            if (!response.ok) throw new Error("Sound unavailable");
+            return response.arrayBuffer();
+          }).then(data => audio.decodeAudioData(data)).then(buffer => buffers.set(key, buffer)).catch(() => {});
+        }
       }
       if (audio.state !== "running") audio.resume().catch(() => {});
     } catch {}
@@ -52,42 +63,18 @@ const GameSound = (() => {
   document.addEventListener("keydown", unlock);
   paint();
 
-  function brass(frequency, slide, start, length, volume) {
-    const wave = audio.createOscillator();
-    const filter = audio.createBiquadFilter();
-    const level = audio.createGain();
-    wave.type = "sawtooth";
-    wave.frequency.setValueAtTime(frequency, start);
-    wave.frequency.exponentialRampToValueAtTime(slide, start + length * .82);
-    filter.type = "lowpass";
-    filter.frequency.setValueAtTime(600, start);
-    filter.frequency.linearRampToValueAtTime(1250, start + length * .24);
-    filter.frequency.linearRampToValueAtTime(400, start + length);
-    level.gain.setValueAtTime(.001, start);
-    level.gain.exponentialRampToValueAtTime(volume, start + .075);
-    level.gain.setValueAtTime(volume * .7, start + length * .57);
-    level.gain.exponentialRampToValueAtTime(.001, start + length);
-    wave.connect(filter).connect(level).connect(output);
-    wave.start(start);
-    wave.stop(start + length);
-  }
-  function ending(win, start) {
-    const notes = win ? [196, 247, 294, 392] : [233, 213, 196, 147];
-    notes.forEach((frequency, i) => {
-      const length = i === 3 ? .59 : .24;
-      brass(frequency, frequency * (win ? 1.025 : .94), start + i * .22, length, .12);
-    });
-  }
-  function celebrateLimit(start) {
-    if (!announcement) {
-      brass(123.47, 155.56, start, .40, .14);
-      return .5;
-    }
+  function playCue(key, start, volume) {
+    const buffer = buffers.get(key);
+    if (!buffer) return 0;
     const voice = audio.createBufferSource();
-    voice.buffer = announcement;
-    voice.connect(output);
+    voice.buffer = buffer;
+    const gain = audio.createGain();
+    gain.gain.value = volume;
+    voice.connect(gain).connect(output);
+    voices.add(voice);
+    voice.onended = () => {voices.delete(voice); voice.disconnect(); gain.disconnect();};
     voice.start(start);
-    return announcement.duration + .10;
+    return buffer.duration;
   }
   function muteForTrump(next) {
     if (next === forced) return;
@@ -105,8 +92,10 @@ const GameSound = (() => {
     const now = audio.currentTime + .01;
     const played = last?.deal === game.number && last.remaining > remaining;
     if (played) tone(330, 180, now, .09, .085);
-    const celebration = reached ? celebrateLimit(now + .05) : 0;
-    if (outcome) ending(outcome === "win", now + celebration);
+    const firstWin = outcome === "win" && Math.random() < .5 ? "winA" : "winB";
+    const victory = buffers.has(firstWin) ? firstWin : firstWin === "winA" ? "winB" : "winA";
+    const finish = outcome ? playCue(outcome === "win" ? victory : "loss", now, .70) : 0;
+    if (reached) playCue("limit", now + (finish ? finish + .1 : .05), .45);
     if (myTurn && (!last?.myTurn || last.deal !== game.number || last.phase === "trump") && seat !== null) {
       const start = played ? now + .12 : now;
       tone(523.25, 523.25, start, .23, .065);
@@ -114,5 +103,13 @@ const GameSound = (() => {
     }
     return outcome;
   }
-  return {update, muteForTrump, reset() {previous = null; muteForTrump(false);}};
+  return {
+    update, muteForTrump,
+    reset() {
+      previous = null;
+      for (const voice of voices) voice.stop();
+      voices.clear();
+      muteForTrump(false);
+    }
+  };
 })();

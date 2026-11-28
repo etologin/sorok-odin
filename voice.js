@@ -5,6 +5,20 @@ const RoomVoice = (() => {
     let context, outgoing, microphone, source, retry;
     let roster = [], ownSeat = null, forcedSeat = null, waiting = false;
     let wantsMic = false, micRequest = 0, error = "";
+    let listening = false, reportQueued = false;
+
+    function reportListening() {
+      if (reportQueued) return;
+      reportQueued = true;
+      queueMicrotask(() => {
+        reportQueued = false;
+        const ready = [...calls.values()].some(({audio}) => audio?.srcObject
+          && audio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !audio.paused && !audio.muted);
+        if (ready === listening) return;
+        listening = ready;
+        changed();
+      });
+    }
 
     function refreshMute() {
       const choosing = forcedSeat !== null && ownSeat === forcedSeat;
@@ -16,9 +30,10 @@ const RoomVoice = (() => {
         link.audio.muted = waiting || choosing || (forcedSeat !== null && peer?.seat === forcedSeat);
         playRemote(link.audio);
       }
+      reportListening();
     }
     function playRemote(audio) {
-      if (audio.paused && audio.srcObject) audio.play().catch(() => {});
+      if (audio.paused && audio.srcObject) audio.play().then(reportListening).catch(() => {});
     }
     function removeCall(id, expected) {
       const link = calls.get(id);
@@ -31,6 +46,7 @@ const RoomVoice = (() => {
         link.audio.remove();
       }
       link.call.close();
+      reportListening();
     }
     function attach(call, answering) {
       const id = call.peer;
@@ -51,6 +67,7 @@ const RoomVoice = (() => {
           link.audio.muted = true;
           link.audio.setAttribute("playsinline", "");
           link.audio.hidden = true;
+          for (const event of ["playing", "pause", "waiting", "ended"]) link.audio.addEventListener(event, reportListening);
           document.body.append(link.audio);
         }
         if (link.audio.srcObject !== stream) link.audio.srcObject = stream;
@@ -175,6 +192,7 @@ const RoomVoice = (() => {
       get active() {return Boolean(context);},
       get microphoneOn() {return wantsMic;},
       get microphoneReady() {return Boolean(microphone?.getAudioTracks().some(track => track.readyState === "live"));},
+      get listening() {return listening;},
       get forcedMute() {return ownSeat !== null && ownSeat === forcedSeat;},
       get error() {return error;}
     };
