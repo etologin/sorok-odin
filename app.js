@@ -1664,9 +1664,12 @@
       ? button("pauseGame", "Перекур", "quiet") : "";
     const reactionDock = `<div class="reaction-dock" role="group" aria-label="Быстрые эмоции">${[...reactions].map(([text, label]) =>
       `<button type="button" data-reaction="${text}" aria-label="${label}" class="quiet">${text}</button>`).join("")}</div>`;
+    const tools = `<div class="game-tools actions">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}
+      ${room && seat !== null ? button("stickers", "Стикеры", "quiet") : ""}
+      ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div>`;
     const trump = g.dice ? "" : trumpBadge(g);
     screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}${g.dice ? " dice-stage" : ""}">
-      <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div></div>
+      <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>${g.dice ? "" : tools}</div>
       <div class="game-stage">
       <div class="felt">${trump}${players.map((_,i) => {
         const bot = isBot(i, g);
@@ -1696,9 +1699,7 @@
         ${statusMarkup()}
         <div class="turn-area">
         <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>
-        <div class="game-tools actions">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}
-          ${room && seat !== null ? button("stickers", "Стикеры", "quiet") : ""}
-          ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div></div>
+        ${g.dice ? tools : ""}</div>
         ${room && seat !== null ? reactionDock : ""}
         ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;
     on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}<div class="score-history">${scoreHistory()}</div>
