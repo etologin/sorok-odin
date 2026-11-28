@@ -223,9 +223,8 @@
         selectable: selectable && (!playable || legal.includes(c))
       });
     });
-    const handAction = playable ? button("playCard", "Сыграть")
-      : selectable ? "<small>Можно выбрать заранее</small>" : "";
-    return `<div class="handhead"><h3 id="handLabel">Твои карты</h3>${handAction}</div>
+    const hint = selectable && !playable ? "<small>Можно выбрать заранее</small>" : "";
+    return `<div class="handhead"><h3 id="handLabel">Твои карты</h3>${hint}</div>
       <div class="hand" role="group" aria-labelledby="handLabel" style="--hand-gaps:${Math.max(gaps, 1)}">${cards.join("")}</div>`;
   }
   function selectCard(value) {
@@ -378,7 +377,8 @@
   }
   function setup(message = "", code = validCode(invitation) ? invitation : "") {
     clean(); mode = "setup";
-    screen.innerHTML = `<section class="panel tables-panel"><h2>${A.enabled ? "Столы" : "С друзьями"}</h2><label>Твоё имя<input id="name" maxlength="16" autocomplete="nickname" value="${esc(nickname)}" placeholder="Игрок"></label>
+    screen.innerHTML = `<section class="panel tables-panel"><div class="table-profile">
+      <h2>${A.enabled ? "Столы" : "С друзьями"}</h2><label>Твоё имя<input id="name" maxlength="16" autocomplete="nickname" value="${esc(nickname)}" placeholder="Игрок"></label>
       <fieldset class="avatar-picker"><legend>Аватарка</legend>${Object.entries(avatarIcons).map(([id,[,label]]) =>
         `<button type="button" data-avatar="${id}" aria-label="${label}">${avatarMarkup(id)}</button>`).join("")}
         <div class="avatar-upload">
@@ -387,11 +387,11 @@
           <p id="avatarStatus" class="muted" role="status"></p>
         </div></fieldset>
       ${button("create", A.enabled ? "Открыть стол" : "Создать комнату")}
-      <p class="notice" role="status" id="netMsg">${esc(message)}</p><div class="divider"></div>
+      <p class="notice" role="status" id="netMsg">${esc(message)}</p></div><div class="table-directory">
       ${A.enabled ? `<div class="gamebar"><h3>Открытые столы</h3>${button("reloadTables", "Обновить", "quiet")}</div>
         <div id="tableList" aria-live="polite"><p class="muted">Загружаем столы…</p></div>`
         : `<label>Код комнаты<input id="code" maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="6 цифр" value="${esc(code)}"></label>
-          <div class="actions">${button("join","Войти по коду","secondary")}${button("watch","Смотреть","quiet")}</div>`}</section>`;
+          <div class="actions">${button("join","Войти по коду","secondary")}${button("watch","Смотреть","quiet")}</div>`}</div></section>`;
     on("create", () => connect(true));
     on("join", () => connect(false));
     on("watch", () => connect(false, true));
@@ -1183,15 +1183,17 @@
     const swapNotice = seatSwap && (seatSwap.from === seat || seatSwap.to === seat) ? `<div class="rank-lobby">
       <p>${seatSwap.to === seat ? `${esc(displayName(seatSwap.from))} предлагает поменяться местами.` : `Ждём ответа от ${esc(displayName(seatSwap.to))}.`}</p>
       ${seatSwap.to === seat ? `<div class="actions">${button("acceptSwap","Поменяться","secondary")}${button("declineSwap","Отклонить","quiet")}</div>` : ""}</div>` : "";
-    screen.innerHTML = `<section class="panel"><h2 id="roomcode">${A.enabled ? "Стол " + esc(players[hostSeat] || "") : "Комната"}</h2>
+    screen.innerHTML = `<section class="panel table-lobby"><div class="lobby-roster">
+      <h2 id="roomcode">${A.enabled ? "Стол " + esc(players[hostSeat] || "") : "Комната"}</h2>
       ${A.enabled ? "" : `<div><p class="muted">Код для друзей</p><span class="roomcode">${room}</span></div>`}
-      ${seatingChoice}<p class="muted">${seating === "random" ? "Места распределятся при старте." : "Места 1 и 3 играют против 2 и 4."}</p>
-      <ul class="members">${seatChoices}</ul>
+      <ul class="members">${seatChoices}</ul></div>
+      <div class="lobby-settings">${seatingChoice}
+      <p class="muted">${seating === "random" ? "Места распределятся при старте." : "Места 1 и 3 играют против 2 и 4."}</p>
       ${swapNotice}
       <p class="muted">${mode === "host" ? (botsEnabled ? "Если игроков меньше четырёх, свободные места займут боты." : "Боты выключены. За столом должно быть четверо.") : "Ждём, когда ведущий начнёт партию."}</p>
       ${statusMarkup()}${mode === "host" ? button("start","Начать партию") : takeSeatButton()}
       ${A.enabled ? '<div class="rank-lobby" id="rankLobby"></div>' : ""}
-      <div class="actions">${roomButtons()}${button("leave","Выйти из комнаты","quiet")}</div>${voicePanel()}</section>`;
+      <div class="actions">${roomButtons()}${button("leave","Выйти из комнаты","quiet")}</div>${voicePanel()}</div></section>`;
     on("start", start); on("leave", leave);
     if ($("start")) $("start").disabled = !botsEnabled && !players.every(Boolean);
     if ($("seating")) $("seating").onchange = event => {seating = event.target.value; seatSwap = null; broadcast();};
@@ -1448,7 +1450,10 @@
       }
     } else if (g.phase === "play") {
       title = mine ? "Твой ход" : `Ходит ${displayName(g.turn)}`;
-      if (mine) detail = g.trick.length ? `Масть хода — ${G.suitNames[G.suit(g.trick[0].card)].toLowerCase()}` : "Выбирай любую карту";
+      if (mine) {
+        detail = g.trick.length ? `Масть хода — ${G.suitNames[G.suit(g.trick[0].card)].toLowerCase()}` : "Выбирай любую карту";
+        choices = button("playCard", "Сыграть");
+      }
     } else if (g.phase === "trick") title = `Взятку ${mine ? "берёшь ты" : "берёт " + displayName(g.turn)}`;
     else {
       title = g.phase === "redeal" ? "Пересдача" : g.phase === "over"
@@ -1486,29 +1491,44 @@
     const hand = seat === null ? "" : renderHand(g.hand, {selectable, playable, legal});
     const pauseButton = seat !== null && "pause" in g && g.phase !== "over" && !g.pause && !waitingForState
       ? button("pauseGame", "Перекур", "quiet") : "";
-    screen.innerHTML = `<section><div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div><div class="actions">${roomButtons()}${button("score","Счёт","quiet")}${pauseButton}</div></div>
-      ${statusMarkup()}
-      <div class="felt">${g.dice ? "" : trumpBadge(g)}${players.map((_,i) => {
+    const reactionMenu = `<details class="reaction-menu"><summary class="quiet">Эмоции</summary>
+      <div class="quick-reactions" role="group" aria-label="Быстрые эмоции">${[...reactions].map(([text, label]) =>
+        `<button data-reaction="${text}" aria-label="${label}" class="quiet">${text}</button>`).join("")}</div></details>`;
+    const expandedReactions = Boolean(screen.querySelector(".reaction-menu[open]"));
+    const trump = g.dice ? "" : trumpBadge(g);
+    screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}">
+      <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>${trump}</div>
+      <div class="game-stage">
+      <div class="felt">${trump}${players.map((_,i) => {
         const bot = isBot(i, g);
         const away = players[i] === null && !bot;
         const role = seat === null ? (bot ? "Бот" : "Игрок") : i === seat ? "Твоя рука"
           : (relative(i) === 2 ? "Напарник" : "Соперник") + (bot ? " · бот" : "");
         const acting = i === g.turn && playingPhase(g);
         return `<div class="seat s${relative(i)}${acting ? " active" : ""}"${acting ? ' aria-current="true"' : ""}>
-          <div class="seat-person">${avatarForSeat(i)}<strong>${esc(i === seat ? "Ты" : displayName(i))}</strong>
-            <span class="seat-score${g.scores[i] >= 30 ? " score-high" : ""}" title="Очки" aria-label="${g.scores[i]} очков">${g.scores[i]}</span>
-            ${room && players[i] ? `<span class="voice-indicators" data-voice-seat="${i}"></span>` : ""}</div>
-          <small>${role}${away ? " · отошёл" : ""}${i === g.dealer ? ' <span class="dealer-badge">Раздаёт</span>' : ""}</small>
-          ${g.dice ? (g.dice.rolls[i] ? diceRoll(g.dice.rolls[i]) : "") : `<small>Ставка ${g.bids[i] ?? "—"} · Взято ${g.tricks[i]}</small>`}
+          <div class="seat-person">${avatarForSeat(i)}<div class="seat-info">
+            <div class="seat-name"><strong title="${esc(displayName(i))}">${esc(i === seat ? "Ты" : displayName(i))}</strong>
+              <span class="seat-score${g.scores[i] >= 30 ? " score-high" : ""}" title="Очки" aria-label="${g.scores[i]} очков">${g.scores[i]}</span></div>
+            <div class="seat-role"><small>${role}${away ? " · отошёл" : ""}</small>
+              ${room && players[i] ? `<span class="voice-indicators" data-voice-seat="${i}"></span>` : ""}</div></div></div>
+          ${i === g.dealer || acting ? `<div class="seat-context">
+            ${i === g.dealer ? '<small class="dealer-badge">Раздаёт</small>' : ""}
+            ${acting ? `<span class="turn-badge">${i === seat ? "Твой ход" : "Ходит"}</span>` : ""}
+          </div>` : ""}
+          ${g.dice ? (g.dice.rolls[i] ? diceRoll(g.dice.rolls[i]) : "") : `<small class="seat-tricks">Ставка ${g.bids[i] ?? "—"} · Взято ${g.tricks[i]}</small>`}
           ${cardBacks(i, g.counts[i])}
-          ${acting ? `<span class="turn-badge">${i === seat ? "Твой ход" : "Ходит"}</span>` : ""}</div>`;
+        </div>`;
       }).join("")}
       <div class="middle">${g.dice ? showDice(g.dice) : g.trick.map(p => card(p.card,`trickcard t${relative(p.seat)}`)).join("")}</div>
       <div id="speech" class="speech-layer" aria-hidden="true"></div></div>
-      ${room ? `<div class="table-reactions" id="tableReactions" aria-live="polite"></div><div class="game-social">
-        ${seat !== null ? `<div class="quick-reactions" role="group" aria-label="Быстрые эмоции">${[...reactions].map(([text, label]) =>
-          `<button data-reaction="${text}" aria-label="${label}" class="quiet">${text}</button>`).join("")}${button("stickers", "Стикеры", "quiet")}</div>` : ""}${voicePanel()}</div>` : ""}
-      <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>${["result","over"].includes(g.phase) ? scoreTable() : ""}${hand}</section>`;
+      ${hand ? `<div class="game-hand">${hand}</div>` : ""}</div>
+      <div class="game-sidebar">
+        ${statusMarkup()}
+        <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>
+        <div class="game-tools actions">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}</div>
+        ${room ? `<div class="game-social">${seat !== null ? reactionMenu + button("stickers", "Стикеры", "quiet") : ""}${voicePanel()}</div>
+          <div class="table-reactions" id="tableReactions" aria-live="polite"></div>` : ""}
+        ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;
     on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}<div class="score-history">${scoreHistory()}</div>
       ${mode === "guest" && room ? button("syncGame", "Обновить стол", "quiet") : ""}`));
     on("syncGame", () => {dialog.close(); network.send({kind:"sync"});});
@@ -1529,7 +1549,13 @@
     wireRoomButtons();
     paintLiveRoom();
     on("stickers", () => openStickers());
-    screen.querySelectorAll("[data-reaction]").forEach(control => control.onclick = () => sendReaction(control.dataset.reaction));
+    const menu = screen.querySelector(".reaction-menu");
+    if (menu) {
+      menu.open = expandedReactions;
+      menu.querySelectorAll("[data-reaction]").forEach(control => control.onclick = () => {
+        if (sendReaction(control.dataset.reaction)) menu.open = false;
+      });
+    }
     wireDecision(g);
     selectCard(selectedCard);
     on("playCard", playSelectedCard);
