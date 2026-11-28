@@ -1,6 +1,7 @@
 import Game from "../game.js";
 import {stickerImage, stickerLibrary} from "./stickers.mjs";
 import {createTournament, listTournamentHistory, listTournaments, manageTournament, readTournament} from "./tournaments.mjs";
+import {roomTtl, serveRoom} from "./rooms.mjs";
 
 const encoder = new TextEncoder();
 const loginPattern = /^[a-zа-яё0-9_-]{3,16}$/iu;
@@ -9,7 +10,7 @@ const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const tokenPattern = /^[0-9a-f]{64}$/;
 const day = 24 * 60 * 60 * 1000;
 const trickDelay = 1300;
-const tableTtl = 30 * 60 * 1000;
+const tableTtl = roomTtl;
 const tableOnlineWindow = 75 * 1000;
 
 class ApiError extends Error {
@@ -40,9 +41,9 @@ async function passwordHash(password, salt) {
   return crypto.subtle.deriveBits({name:"PBKDF2", hash:"SHA-256", salt:unhex(salt), iterations:100000}, key, 256);
 }
 
-async function jsonBody(request) {
+async function jsonBody(request, limit = 4096) {
   const body = await request.text();
-  if (body.length > 4096) throw new ApiError(413, "Слишком большой запрос.");
+  if (body.length > limit) throw new ApiError(413, "Слишком большой запрос.");
   try {
     const value = JSON.parse(body);
     if (value && typeof value === "object" && !Array.isArray(value)) return value;
@@ -227,6 +228,15 @@ async function updateTable(db, env, request, close) {
 async function endpoint(request, env, path) {
   const db = env.DB;
   const {method} = request;
+  const serverRoom = path.match(/^\/rooms\/(\d{6})$/);
+  if (method === "POST" && serverRoom) {
+    const body = await jsonBody(request, 8192);
+    if (typeof body.token !== "string" || !idPattern.test(body.token)) throw new ApiError(400, "Не удалось войти за стол.");
+    const identity = await tokenHash(body.token);
+    const account = ["create", "join", "account"].includes(body.kind) ? await authorize(request, db, false) : null;
+    if (body.kind === "create" || body.kind === "join") await rateLimit(env.ROOM_LIMIT, "rooms:" + (request.headers.get("CF-Connecting-IP") || "unknown"));
+    return serveRoom(db, serverRoom[1], body, identity, account);
+  }
   if (method === "GET" && ["/tournaments", "/tournaments/history"].includes(path)) {
     const query = new URL(request.url).searchParams;
     const accountId = query.get("scope") === "mine" ? (await authorize(request, db)).id : null;
@@ -266,6 +276,14 @@ async function endpoint(request, env, path) {
   if (method === "POST" && path === "/login") return credentials(request, db, env, false);
   if (method === "GET" && path === "/tables") {
     const now = Date.now();
+    if (new URL(request.url).searchParams.get("server") === "1") {
+      const {results} = await db.prepare(`SELECT room, host, seated, phase, 0 AS away, 1 AS server, updated_at
+        FROM server_rooms WHERE updated_at > ? UNION ALL
+        SELECT room, host, seated, phase, updated_at <= ? AS away, 0 AS server, updated_at FROM public_tables
+        WHERE updated_at > ? AND room NOT IN (SELECT room FROM server_rooms WHERE updated_at > ?)
+        ORDER BY away, updated_at DESC LIMIT 50`).bind(now - tableTtl, now - tableOnlineWindow, now - tableTtl, now - tableTtl).all();
+      return {tables:results.map(({updated_at, ...table}) => table)};
+    }
     const {results} = await db.prepare(`SELECT room, host, seated, phase, updated_at <= ? AS away FROM public_tables WHERE updated_at > ?
       ORDER BY away, CASE phase WHEN 'lobby' THEN 0 ELSE 1 END, updated_at DESC LIMIT 50`)
       .bind(now - tableOnlineWindow, now - tableTtl).all();
@@ -274,6 +292,9 @@ async function endpoint(request, env, path) {
   const publicRoom = path.match(/^\/tables\/(\d{6})$/);
   if (method === "GET" && publicRoom) {
     const now = Date.now();
+    const hosted = await db.prepare("SELECT room, host, seated, phase, 0 AS away, 1 AS server FROM server_rooms WHERE room=? AND updated_at>?")
+      .bind(publicRoom[1], now - tableTtl).first();
+    if (hosted) return {table:hosted};
     const table = await db.prepare(`SELECT room, host, seated, phase, updated_at <= ? AS away FROM public_tables
       WHERE room = ? AND updated_at > ?`).bind(now - tableOnlineWindow, publicRoom[1], now - tableTtl).first();
     if (!table) throw new ApiError(404, "Стол уже закрыт или истёк срок ожидания.");

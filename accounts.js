@@ -90,7 +90,10 @@ const RoomAccounts = (() => {
       return (await call("/stickers?name=" + encodeURIComponent(name), file, true, {timeout:35000})).sticker;
     },
     removeSticker(id) {return call("/stickers/" + id, undefined, true, {method:"DELETE"});},
-    async tables() {return (await call("/tables", undefined, false)).tables;},
+    async tables() {return (await call("/tables?server=1", undefined, false)).tables;},
+    room(room, body, keepalive = false) {
+      return call("/rooms/" + room, body, ["create", "join", "account"].includes(body.kind), {keepalive});
+    },
     async table(room) {return (await call("/tables/" + room, undefined, false)).table;},
     publishTable(body) {return call("/tables", body, false, {keepalive:true});},
     closeTable(room, key) {return call("/tables/close", {room, key}, false);},

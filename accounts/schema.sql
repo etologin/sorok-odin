@@ -64,6 +64,18 @@ CREATE TABLE IF NOT EXISTS public_tables (
 
 CREATE INDEX IF NOT EXISTS active_tables ON public_tables (updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS server_rooms (
+  room TEXT PRIMARY KEY,
+  host TEXT NOT NULL,
+  seated INTEGER NOT NULL,
+  phase TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS active_server_rooms ON server_rooms (updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS account_stickers (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES accounts(id),

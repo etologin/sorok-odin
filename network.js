@@ -377,5 +377,33 @@ const RoomNetwork = (() => {
     };
   }
 
-  return {host, guest, watch};
+  function voicePeer(events) {
+    let peer, retry, stopped = false;
+    function recover(current) {
+      if (stopped || retry || peer !== current) return;
+      retry = setTimeout(() => {
+        retry = null;
+        if (stopped || peer !== current) return;
+        if (current.destroyed) open();
+        else if (current.disconnected) current.reconnect();
+      }, 1900);
+    }
+    async function open() {
+      await prepareIce();
+      if (stopped) return;
+      const current = peer = makePeer();
+      current.on("open", () => {if (!stopped && peer === current) events.ready();});
+      current.on("call", call => {if (stopped || peer !== current) call.close(); else events.call(call);});
+      current.on("disconnected", () => recover(current));
+      current.on("close", () => recover(current));
+    }
+    open().catch(() => {});
+    return {
+      get id() {return peer?.open ? peer.id : null;},
+      call: (id, stream) => peer?.open ? peer.call(id, stream) : null,
+      stop() {stopped = true; clearTimeout(retry); peer?.destroy();}
+    };
+  }
+
+  return {host, guest, watch, voicePeer};
 })();

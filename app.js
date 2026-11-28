@@ -11,10 +11,7 @@
   const seats = [0, 1, 2, 3];
   const seatReconnectGrace = 50000;
   const diceFaces = ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
-  const reactions = new Map([
-    ["👍", "Палец вверх"], ["🔥", "Огонь"], ["😄", "Смех"], ["👏", "Аплодисменты"],
-    ["😮", "Удивление"], ["🤝", "Рукопожатие"], ["🖕", "Средний палец"], ["✊", "Кулак"]
-  ]);
+  const reactions = RoomReactions;
   const avatarIcons = {
     fox:["🦊","Лиса"], panda:["🐼","Панда"], owl:["🦉","Сова"], frog:["🐸","Лягушка"],
     tiger:["🐯","Тигр"], bear:["🐻","Медведь"], octopus:["🐙","Осьминог"], cat:["🐱","Кот"]
@@ -37,6 +34,8 @@
   let nextTicketCheck = 0, refreshTicketAt = 0, accountSeats = [];
   let publicTable, directoryTimer;
   let tournamentView, tournamentId;
+  let serverInfo;
+  const managesTable = () => serverInfo ? serverInfo.manages : mode === "host";
   const voice = RoomVoice.create({
     id: () => network?.id,
     call: (id, stream) => network?.call(id, stream)
@@ -70,6 +69,7 @@
   function accountChanged() {
     paintAccount();
     tournamentView?.refresh();
+    if (network?.cloud) network.send({kind:"account"});
     if (mode === "guest") shareTicket();
     if (mode === "host" && network?.id) broadcast(false);
     if (ranked) {
@@ -164,6 +164,7 @@
     timer = null;
     const old = network;
     network = null;
+    serverInfo = null;
     for (const member of connections.values()) member.link.stop();
     connections.clear();
     old?.stop();
@@ -196,9 +197,14 @@
     if (mode === "setup" || mode === "tournaments") {home(); return;}
     if (mode === "tournament") {showTournaments(tournamentId); return;}
     showModal(`<h2>Выйти из игры?</h2><p>${mode === "host" ? "Комната закроется для всех игроков." : "Текущая партия на этом устройстве завершится."}</p><br>${button("exitGame","Выйти","secondary")}`);
-    on("exitGame", () => {
+    on("exitGame", async () => {
       dialog.close();
       const exit = () => {forgetSession(); home();};
+      if (network?.cloud) {
+        const link = network;
+        if (await link.exit(mode === "host") && network === link) exit();
+        return;
+      }
       if (mode === "host") {
         for (const member of connections.values()) member.link.send({kind:"closed", reason:"Ведущий закрыл комнату."});
         setTimeout(exit, 250);
@@ -278,7 +284,7 @@
   function announceSelection(raised) {
     const key = selectionKey(state);
     if (!room || !key || state.turn !== seat || waitingForState) return;
-    if (mode === "guest") network.send({kind:"card-preview", key, raised});
+    if (mode === "guest" || network?.cloud) network.send({kind:"card-preview", key, raised});
     else setCardPreview(key, raised);
   }
   function canSelectBid(table) {
@@ -338,7 +344,7 @@
     return id;
   }
   window.addEventListener("pagehide", event => {
-    if (!event.persisted && mode === "guest" && seat === null) network?.send({kind:"watcher-exit"});
+    if (!event.persisted && mode === "guest" && seat === null && !network?.cloud) network?.send({kind:"watcher-exit"});
   });
   function avatarMarkup(id) {
     if (isPhotoAvatar(id)) return `<img class="avatar avatar-photo" src="${id}" alt="">`;
@@ -346,7 +352,8 @@
     return `<span class="avatar avatar-${key}" aria-hidden="true">${avatarIcons[key][0]}</span>`;
   }
   function avatarForSeat(i) {
-    return avatarMarkup(ranked || players[i] || !isBot(i, state) && seatNames[i] ? seatAvatars[i] : botAvatars[i]);
+    const art = avatarMarkup(ranked || players[i] || !isBot(i, state) && seatNames[i] ? seatAvatars[i] : botAvatars[i]);
+    return `<span class="seat-avatar">${art}<span class="avatar-reaction" data-avatar-reaction="${i}" aria-hidden="true"></span></span>`;
   }
   async function makeAvatarPhoto(file) {
     if (file.size > 20 * 1024 * 1024) throw new Error("Выбери фото до 20 МБ.");
@@ -431,7 +438,7 @@
     on("create", () => connect(true));
     on("join", () => connect(false));
     on("watch", () => connect(false, true));
-    if (retry) on("retryJoin", () => connect(false, retry.spectator, code));
+    if (retry) on("retryJoin", () => connect(false, retry.spectator, code, retry.server));
     setupAvatarPicker();
     if ($("code")) $("code").onkeydown = e => {if (e.key === "Enter") connect(false);};
     if (A.enabled) {
@@ -448,10 +455,10 @@
           list.dataset.tables = signature;
           list.innerHTML = tables.length ? `<ul class="members public-tables">${tables.map(table => {
             const label = table.away ? "Ожидаем ведущего" : {lobby:"Набор игроков", playing:"Партия идёт", ranked:"Рейтинговая партия"}[table.phase];
-            const join = table.phase === "ranked" ? A.signedIn : table.seated < (table.phase === "playing" ? 3 : 4);
+            const join = table.phase === "ranked" ? A.signedIn : table.seated < (table.phase === "playing" && !table.server ? 3 : 4);
             return `<li><div><strong>Стол ${esc(table.host)}</strong><small>${label} · ${table.seated}/4</small></div>
-              <div class="actions">${join ? `<button class="secondary" data-join="${esc(table.room)}">${table.phase === "ranked" ? "Войти" : "Сесть"}</button>` : ""}
-              <button class="quiet" data-watch="${esc(table.room)}">Смотреть</button></div></li>`;
+              <div class="actions">${join ? `<button class="secondary" data-join="${esc(table.room)}" data-server="${Boolean(table.server)}">${table.phase === "ranked" ? "Войти" : "Сесть"}</button>` : ""}
+              <button class="quiet" data-watch="${esc(table.room)}" data-server="${Boolean(table.server)}">Смотреть</button></div></li>`;
           }).join("")}</ul>` : '<p class="muted">Открытых столов пока нет.</p>';
         } catch (error) {
           delete list.dataset.tables;
@@ -460,19 +467,26 @@
       }
       list.onclick = event => {
         const target = event.target.closest("button[data-join], button[data-watch]");
-        if (target) connect(false, Boolean(target.dataset.watch), target.dataset.join || target.dataset.watch);
+        if (target) connect(false, Boolean(target.dataset.watch), target.dataset.join || target.dataset.watch, target.dataset.server === "true");
       };
       on("reloadTables", () => refresh(true));
       directoryTimer = setInterval(refresh, 5000);
       refresh(true);
     }
   }
-  function connect(host, spectator = false, selectedRoom = "") {
+  function connect(host, spectator = false, selectedRoom = "", server = host && A.enabled) {
     const code = selectedRoom || $("code")?.value.trim() || "";
     if (!host && !validCode(code)) {$("netMsg").textContent = "Введи шесть цифр кода."; return;}
     nickname = $("name").value.trim().slice(0,16) || "Игрок";
     try {localStorage.setItem("41-name", nickname);} catch {}
     const previous = readSession();
+    if (server) {
+      const code = host ? String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000) : selectedRoom;
+      const token = !host && previous?.mode === "server" && previous.room === code && validToken(previous.identity?.token)
+        ? previous.identity.token : crypto.randomUUID();
+      startServerRoom(code, {token, name:nickname, watch:spectator, avatar:profileAvatar, viewer:viewerId(code)}, host, host);
+      return;
+    }
     const sameSession = !host && previous?.mode === "guest" && previous.room === code
       && validToken(previous.identity?.token) && spectator === (previous.identity.watchOnly === true);
     clearInterval(directoryTimer);
@@ -480,6 +494,71 @@
     const identity = host ? null : {name:nickname, token:sameSession ? previous.identity.token : crypto.randomUUID(),
       spectator, watchOnly:spectator, avatar:avatarId(profileAvatar)};
     startNetwork(host, identity, sameSession && previous.ready !== false);
+  }
+  function startServerRoom(code, identity, owner, create) {
+    clearInterval(directoryTimer);
+    room = code;
+    mode = owner ? "host" : "guest";
+    players = Array(4).fill(null);
+    let painted = "";
+    const remember = ready => saveSession({mode:"server", room:code, identity, owner, ready});
+    remember(!create);
+    screen.innerHTML = `<section class="panel"><h2>Подключение…</h2><p id="netMsg" class="notice" role="status">Открываем стол…</p>${button("cancel","Отмена","secondary")}</section>`;
+    on("cancel", () => {forgetSession(); setup();});
+    network = ServerRoom.connect(code, {...identity,kind:create ? "create" : "join"}, {
+      update(message) {
+        const previousSeat = seat;
+        serverInfo = message;
+        remember(true);
+        hostSeat = message.hostSeat;
+        if (!message.rankedId || !ranked) seat = message.seat;
+        players = message.players;
+        seatNames = message.seatNames;
+        seatAvatars = message.avatars;
+        seating = message.seating;
+        revision = message.revision;
+        chat = message.chat;
+        voiceRoster = message.voice;
+        watchers = message.watchers;
+        botsEnabled = message.botsEnabled;
+        reseating = message.reseating;
+        seatSwap = message.seatSwap;
+        cardPreview = message.cardPreview;
+        accountSeats = message.accountSeats;
+        networkStatus = message.notice || "";
+        waitingForState = false;
+        if (previousSeat !== seat) selectedCard = selectedDecision = null;
+        const signature = JSON.stringify([seat,revision,players,seatAvatars,seating,botsEnabled,accountSeats,reseating,seatSwap,
+          serverInfo.manages,serverInfo.online,serverInfo.bots,serverInfo.free,networkStatus]);
+        const repaint = signature !== painted;
+        painted = signature;
+        if (message.rankedId) {
+          const entering = ranked?.id !== message.rankedId;
+          connectRanked(message.rankedId, identity.watch && message.seat === null);
+          if (!entering && state) repaint ? render() : paintLiveRoom();
+        } else {
+          stopRanked();
+          state = message.state;
+          if (repaint) state ? render() : lobby();
+          else paintLiveRoom();
+        }
+        updateChat();
+      },
+      status(message) {
+        if (message === networkStatus) return;
+        networkStatus = message;
+        painted = "";
+        if (state) render();
+        else if (serverInfo) lobby();
+        else if ($("netMsg")) $("netMsg").textContent = message;
+      },
+      fail(message, closed) {
+        if (closed) forgetSession();
+        setup(message, code, !owner && !closed ? {spectator:identity.watch, server:true} : null);
+      },
+      call:voice.receive
+    });
+    syncRoomAccount();
   }
   function startNetwork(host, identity, returning = false) {
     mode = host ? "host" : "guest";
@@ -661,7 +740,7 @@
     if (mode === "guest") shareTicket();
   }
   function shareTicket() {
-    if (!A.enabled || mode !== "guest" || !network) return;
+    if (!A.enabled || mode !== "guest" || !network || network.cloud) return;
     const login = A.profile?.login;
     if (ticketLogin !== login) {
       guestTicket = ticketSent = ticketRequest = null;
@@ -714,7 +793,7 @@
     return tickets;
   }
   function checkedAccounts() {
-    if (mode !== "host") return accountSeats;
+    if (mode !== "host" || network?.cloud) return accountSeats;
     const tickets = rankTickets();
     return seats.map(i => i === hostSeat ? Boolean(A.profile) : Boolean(tickets[i]));
   }
@@ -722,7 +801,7 @@
     const panel = $("rankLobby");
     if (!panel) return;
     const checked = checkedAccounts();
-    const full = players.every(Boolean);
+    const full = serverInfo ? serverInfo.online.every(Boolean) : players.every(Boolean);
     const ready = seats.every(i => checked[i]);
     const missing = seats.filter(i => players[i] && !checked[i]).map(i => players[i]);
     const status = full && ready ? "Все четыре аккаунта подтверждены."
@@ -735,7 +814,10 @@
       ${needsCheck ? button("rankRetry", "Проверить мой аккаунт", "quiet") : ""}
       ${rankStartError ? `<p class="notice" role="status">${esc(rankStartError)}</p>` : ""}`;
     on("rankSignIn", () => openAccount());
-    on("rankRetry", () => syncRoomAccount(true));
+    on("rankRetry", () => {
+      if (network?.cloud) network.send({kind:"account"});
+      syncRoomAccount(true);
+    });
     for (const badge of screen.querySelectorAll("[data-rank-seat]")) {
       const verified = checked[Number(badge.dataset.rankSeat)];
       badge.textContent = verified ? "Аккаунт подтверждён" : "Ждём аккаунт";
@@ -871,9 +953,11 @@
     return players[i] === null && !table?.pause?.players[i];
   }
   function canTakeSeat(i, table) {
+    if (serverInfo) return serverInfo.free.includes(i);
     return vacantSeat(i, table) && (awayUntil[i] || 0) <= Date.now();
   }
   function isBot(i, table) {
+    if (serverInfo) return serverInfo.bots.includes(i);
     return !ranked && (mode === "solo" || botsEnabled) && canTakeSeat(i, table);
   }
   function scheduleSeatExpiry() {
@@ -1087,7 +1171,7 @@
   }
   function updateSpeech() {
     clearTimeout(speechTimer);
-    const layer = $("speech"), rail = $("tableReactions");
+    const layer = $("speech");
     if (!layer || !state) return;
     const now = Date.now(), latest = new Map();
     for (const entry of chat) {
@@ -1099,25 +1183,21 @@
       const position = (entry.seat - (seat ?? hostSeat) + 4) % 4;
       return `<div class="speech speech-${position}">${esc(entry.text)}</div>`;
     }).join("");
-    if (rail) {
-      const list = [...latest.values()].filter(entry => entry.reaction);
-      const signature = JSON.stringify(list);
-      if (rail.dataset.reactions !== signature) {
-        rail.dataset.reactions = signature;
-        rail.innerHTML = list.map(entry => {
-          const art = TableStickers.valid(entry.sticker)
-            ? `<span class="table-sticker" role="img" aria-label="${esc(TableStickers.label(entry.sticker))}">${TableStickers.art(entry.sticker)}</span>`
-            : `<span class="reaction-emoji" data-emoji="${esc(entry.text)}" aria-label="${esc(reactions.get(entry.text) || "Эмоция")}">${esc(entry.text)}</span>`;
-          return `<span class="reaction-item">${art}<small>${esc(entry.name)}</small></span>`;
-        }).join("");
-      }
+    for (const avatar of screen.querySelectorAll("[data-avatar-reaction]")) {
+      const entry = latest.get(Number(avatar.dataset.avatarReaction));
+      const signature = entry?.reaction ? `${entry.time}:${entry.sticker || entry.text}` : "";
+      if (signature === (avatar.dataset.reaction || "")) continue;
+      avatar.dataset.reaction = signature;
+      avatar.innerHTML = !signature ? "" : TableStickers.valid(entry.sticker)
+        ? `<span class="table-sticker">${TableStickers.art(entry.sticker)}</span>`
+        : `<span class="reaction-emoji" data-emoji="${esc(entry.text)}">${esc(entry.text)}</span>`;
     }
     if (latest.size) speechTimer = setTimeout(updateSpeech, Math.max(25, Math.min(...[...latest.values()].map(e => expires(e) - now))));
     function expires(entry) {return entry.time + (entry.sticker ? 6000 : entry.reaction ? 3000 : 5000);}
   }
   function sendReaction(text, sticker) {
     if (seat === null || waitingForState || !state) return false;
-    if (mode === "guest") return network?.send(sticker ? {kind:"sticker", id:sticker} : {kind:"reaction", text});
+    if (mode === "guest" || network?.cloud) return network?.send(sticker ? {kind:"sticker", id:sticker} : {kind:"reaction", text});
     const last = chat.findLast(entry => entry.seat === seat && entry.reaction);
     return Date.now() - (last?.time ?? 0) > 650 && addChat(players[seat], seat, text, true, sticker);
   }
@@ -1134,11 +1214,12 @@
       event.preventDefault();
       const input = $("chatText"), message = input.value.trim();
       if (!message) return;
-      if (mode === "guest" && (waitingForState || !network.send({kind:"chat", text:message}))) {
+      const external = mode === "guest" || network?.cloud;
+      if (external && (waitingForState || !network.send({kind:"chat", text:message}))) {
         $("chatError").textContent = "Связь восстанавливается. Попробуй отправить чуть позже.";
         return;
       }
-      if (mode === "host") addChat(players[hostSeat], hostSeat, message);
+      if (!external && mode === "host") addChat(players[hostSeat], hostSeat, message);
       input.value = "";
       $("chatError").textContent = "";
     };
@@ -1146,7 +1227,7 @@
   function roomButtons() {
     if (!room) return "";
     return button("chat", "Чат", "quiet") + button("watchers", `Зрители · ${watchers.length}`, "quiet")
-      + (mode === "host" && !ranked ? button("botsToggle", botsEnabled ? "Боты вкл." : "Боты выкл.", "quiet") : "")
+      + (managesTable() && !ranked ? button("botsToggle", botsEnabled ? "Боты вкл." : "Боты выкл.", "quiet") : "")
       + (A.enabled ? "" : button("invite", "Пригласить", "quiet"));
   }
   function voicePanel() {
@@ -1188,7 +1269,8 @@
   }
   function voiceChanged() {
     paintVoice();
-    if (mode === "host") broadcast(false);
+    if (network?.cloud) network.advertiseVoice(voice.active, voice.microphoneReady, voice.listening);
+    else if (mode === "host") broadcast(false);
     else if (mode === "guest") network?.advertiseVoice(voice.active, voice.microphoneReady, voice.listening);
   }
   function paintVoice() {
@@ -1217,6 +1299,7 @@
     paintVoice();
   }
   function takeSeatButton() {
+    if (serverInfo) return !ranked && seat === null && serverInfo.free.length ? button("takeSeat", "Занять место") : "";
     return !ranked && (!A.enabled || !state || players.filter(Boolean).length < 3) && seat === null
       && (state || seating === "random") && seats.some(i => canTakeSeat(i, state))
       ? button("takeSeat", "Занять место") : "";
@@ -1227,6 +1310,7 @@
     on("watchers", () => {showModal('<h2>Зрители</h2><div id="watchersList" aria-live="polite"></div>'); paintWatchers();});
     $("botsToggle")?.setAttribute("aria-pressed", String(botsEnabled));
     on("botsToggle", () => {
+      if (network?.cloud) {network.send({kind:"settings", bots:!botsEnabled}); return;}
       if (mode !== "host" || ranked || rankStarting) return;
       botsEnabled = !botsEnabled;
       gameChanged();
@@ -1236,7 +1320,7 @@
   function displayName(i) {return ranked?.names?.[i] || players[i] || state?.pause?.players[i]
     || (isBot(i, state) ? bots[i] : seatNames[i] || `Место ${i+1}`);}
   function lobby() {
-    const seatingChoice = mode === "host" ? `<label>Рассадка<select id="seating">
+    const seatingChoice = managesTable() ? `<label>Рассадка<select id="seating">
       <option value="random" ${seating === "random" ? "selected" : ""}>Случайная</option>
       <option value="choose" ${seating === "choose" ? "selected" : ""}>Выбор мест</option></select></label>` : "";
     const seatChoices = players.map((name, i) => {
@@ -1253,21 +1337,24 @@
       <p>${seatSwap.to === seat ? `${esc(displayName(seatSwap.from))} предлагает поменяться местами.` : `Ждём ответа от ${esc(displayName(seatSwap.to))}.`}</p>
       ${seatSwap.to === seat ? `<div class="actions">${button("acceptSwap","Поменяться","secondary")}${button("declineSwap","Отклонить","quiet")}</div>` : ""}</div>` : "";
     screen.innerHTML = `<section class="panel table-lobby"><div class="lobby-roster">
-      <h2 id="roomcode">${A.enabled ? "Стол " + esc(players[hostSeat] || "") : "Комната"}</h2>
+      <h2 id="roomcode">${A.enabled ? "Стол " + esc(serverInfo?.title || players[hostSeat] || "") : "Комната"}</h2>
       ${A.enabled ? "" : `<div><p class="muted">Код для друзей</p><span class="roomcode">${room}</span></div>`}
       <ul class="members">${seatChoices}</ul></div>
       <div class="lobby-settings">${seatingChoice}
       <p class="muted">${seating === "random" ? "Места распределятся при старте." : "Места 1 и 3 играют против 2 и 4."}</p>
       ${swapNotice}
-      <p class="muted">${mode === "host" ? (botsEnabled ? "Если игроков меньше четырёх, свободные места займут боты." : "Боты выключены. За столом должно быть четверо.") : "Ждём, когда ведущий начнёт партию."}</p>
-      ${statusMarkup()}${mode === "host" ? button("start","Начать партию") : takeSeatButton()}
+      <p class="muted">${managesTable() ? (botsEnabled ? "Если игроков меньше четырёх, свободные места займут боты." : "Боты выключены. За столом должно быть четверо.") : "Ждём начала партии."}</p>
+      ${statusMarkup()}${managesTable() && seat !== null ? button("start","Начать партию") : takeSeatButton()}
       ${A.enabled ? '<div class="rank-lobby" id="rankLobby"></div>' : ""}
       <div class="actions">${roomButtons()}${button("leave","Выйти из комнаты","quiet")}</div>${voicePanel()}</div></section>`;
     on("start", start); on("leave", leave);
     if ($("start")) $("start").disabled = !botsEnabled && !players.every(Boolean);
-    if ($("seating")) $("seating").onchange = event => {seating = event.target.value; seatSwap = null; broadcast();};
+    if ($("seating")) $("seating").onchange = event => {
+      if (network?.cloud) network.send({kind:"settings", seating:event.target.value});
+      else {seating = event.target.value; seatSwap = null; broadcast();}
+    };
     const respond = accept => {
-      if (mode === "host") answerSwap(seat, accept);
+      if (mode === "host" && !network?.cloud) answerSwap(seat, accept);
       else if (!waitingForState) network.send({kind:"seat-swap", accept});
     };
     on("acceptSwap", () => respond(true));
@@ -1275,7 +1362,7 @@
     screen.querySelectorAll("[data-seat-choice]").forEach(control => {
       control.onclick = () => {
         const target = Number(control.dataset.seatChoice);
-        if (mode === "host") requestSeat(target);
+        if (mode === "host" && !network?.cloud) requestSeat(target);
         else if (!waitingForState) network.send({kind:"choose-seat", seat:target});
       };
     });
@@ -1298,6 +1385,7 @@
     return [...connections.values()].every(member => member.seat === null || member.dice);
   }
   function start() {
+    if (network?.cloud) {if (managesTable()) network.send({kind:"start"}); return;}
     if (mode === "guest" || ranked || rankStarting || mode === "host" && !botsEnabled && !players.every(Boolean)) return;
     if (A.enabled && mode === "host" && players.every(Boolean)) {startRanked(); return;}
     if (mode === "host" && seating === "random") applySeatOrder(G.shuffle(seats));
@@ -1319,7 +1407,7 @@
     gameChanged();
   }
   function mayResume(player, pause) {
-    return player === hostSeat || player === pause.seat;
+    return player === hostSeat || player === pause.seat || Boolean(serverInfo?.manages && player === seat);
   }
   function setPaused(player, paused) {
     if (!game || !players[player] || Boolean(game.pause) === paused) return;
@@ -1330,7 +1418,7 @@
   function requestPause(paused) {
     if (waitingForState || seat === null) return;
     if (ranked) rankedMove(paused ? "pause" : "resume");
-    else if (mode === "guest") network.send({kind:"pause-game", paused});
+    else if (mode === "guest" || network?.cloud) network.send({kind:"pause-game", paused});
     else setPaused(seat, paused);
   }
   function sendRoom(member, ack) {
@@ -1410,6 +1498,7 @@
   function action(type,value) {
     if (state?.pause) return;
     if (ranked) {rankedMove(type, value); return;}
+    if (network?.cloud) {network.send({kind:"action", revision, action:{type,value}}); return;}
     if (mode === "guest") {
       if (!waitingForState && seat !== null) network.send({kind:"action", revision, action:{type,value}});
       return;
@@ -1543,10 +1632,11 @@
       if (ranked) {
         if (g.phase === "over") {
           detail = "Рейтинг обновлён.";
-          if (mode === "host") choices = button("advance", "К рассадке");
+          if (managesTable()) choices = button("advance", "К рассадке");
           if (mode === "tournament") choices = button("advance", "К сетке турнира");
         } else if (seat !== null) choices = button("advance", "Следующая раздача");
-      } else if (mode !== "guest") choices = button("advance", g.phase === "over" ? (mode === "host" ? "К рассадке" : "Новая партия") : "Следующая раздача");
+      } else if (serverInfo && seat !== null) choices = button("advance", g.phase === "over" ? "К рассадке" : "Следующая раздача");
+      else if (mode !== "guest") choices = button("advance", g.phase === "over" ? (mode === "host" ? "К рассадке" : "Новая партия") : "Следующая раздача");
       else detail += " Продолжает ведущий.";
     }
     if (playingPhase(g) && !players[g.turn] && !isBot(g.turn, g)) {
@@ -1572,17 +1662,15 @@
     const hand = seat === null ? "" : renderHand(g.hand, {selectable, playable, legal});
     const pauseButton = seat !== null && "pause" in g && g.phase !== "over" && !g.pause && !waitingForState
       ? button("pauseGame", "Перекур", "quiet") : "";
-    const reactionMenu = `<details class="reaction-menu"><summary class="quiet">Эмоции</summary>
-      <div class="quick-reactions" role="group" aria-label="Быстрые эмоции">${[...reactions].map(([text, label]) =>
-        `<button data-reaction="${text}" aria-label="${label}" class="quiet">${text}</button>`).join("")}</div></details>`;
-    const expandedReactions = Boolean(screen.querySelector(".reaction-menu[open]"));
+    const reactionDock = `<div class="reaction-dock" role="group" aria-label="Быстрые эмоции">${[...reactions].map(([text, label]) =>
+      `<button type="button" data-reaction="${text}" aria-label="${label}" class="quiet">${text}</button>`).join("")}</div>`;
     const trump = g.dice ? "" : trumpBadge(g);
-    screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}">
+    screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}${g.dice ? " dice-stage" : ""}">
       <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div></div>
       <div class="game-stage">
       <div class="felt">${trump}${players.map((_,i) => {
         const bot = isBot(i, g);
-        const away = players[i] === null && !bot;
+        const away = (serverInfo ? !serverInfo.online[i] : players[i] === null) && !bot;
         const role = seat === null ? (bot ? "Бот" : "Игрок") : i === seat ? "Твоя рука"
           : (relative(i) === 2 ? "Напарник" : "Соперник") + (bot ? " · бот" : "");
         const acting = i === g.turn && playingPhase(g);
@@ -1602,14 +1690,16 @@
       }).join("")}
       <div class="middle">${g.dice ? showDice(g.dice) : g.trick.map(p => card(p.card,`trickcard t${relative(p.seat)}`)).join("")}</div>
       <div id="speech" class="speech-layer" aria-hidden="true"></div></div>
-      ${hand ? `<div class="game-hand">${hand}</div>` : ""}</div>
+      ${hand ? `<div class="game-hand">${hand}</div>` : ""}
+      ${room ? `<div class="table-audio">${voicePanel()}</div>` : ""}</div>
       <div class="game-sidebar">
         ${statusMarkup()}
+        <div class="turn-area">
         <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>
         <div class="game-tools actions">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}
-          ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div>
-        ${room ? `<div class="game-social">${seat !== null ? reactionMenu + button("stickers", "Стикеры", "quiet") : ""}${voicePanel()}</div>
-          <div class="table-reactions" id="tableReactions" aria-live="polite"></div>` : ""}
+          ${room && seat !== null ? button("stickers", "Стикеры", "quiet") : ""}
+          ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div></div>
+        ${room && seat !== null ? reactionDock : ""}
         ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;
     on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}<div class="score-history">${scoreHistory()}</div>
       ${mode === "guest" && room ? button("syncGame", "Обновить стол", "quiet") : ""}`));
@@ -1619,6 +1709,7 @@
     on("resumeGame", () => requestPause(false));
     on("rollDice", () => action("roll"));
     on("advance", () => {
+      if (network?.cloud && (!ranked || state.phase === "over")) {network.send({kind:"advance"}); return;}
       if (ranked) {
         if (state.phase !== "over") {rankedMove("advance"); return;}
         if (mode === "host") returnToSeating();
@@ -1633,13 +1724,7 @@
     wireRoomButtons();
     paintLiveRoom();
     on("stickers", () => openStickers());
-    const menu = screen.querySelector(".reaction-menu");
-    if (menu) {
-      menu.open = expandedReactions;
-      menu.querySelectorAll("[data-reaction]").forEach(control => control.onclick = () => {
-        if (sendReaction(control.dataset.reaction)) menu.open = false;
-      });
-    }
+    screen.querySelectorAll("[data-reaction]").forEach(control => control.onclick = () => sendReaction(control.dataset.reaction));
     wireDecision(g);
     selectCard(selectedCard);
     on("playCard", playSelectedCard);
@@ -1650,7 +1735,10 @@
     });
   }
   const previous = readSession();
-  if (A.enabled && previous?.mode === "tournament" && A.isStickerId(previous.match) && A.isStickerId(previous.tournament)
+  if (A.enabled && previous?.mode === "server" && validCode(previous.room) && validToken(previous.identity?.token)
+      && (!validCode(invitation) || previous.room === invitation)) {
+    startServerRoom(previous.room, previous.identity, previous.owner === true, previous.owner === true && previous.ready === false);
+  } else if (A.enabled && previous?.mode === "tournament" && A.isStickerId(previous.match) && A.isStickerId(previous.tournament)
       && !validCode(invitation)) {
     enterTournamentGame(previous.tournament, previous.match, previous.watch === true);
   } else if (previous?.mode === "solo" && previous.game && !validCode(invitation)) {

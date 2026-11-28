@@ -1,0 +1,240 @@
+import Game from "../game.js";
+import Bot from "../bot.js";
+import Reactions from "../reactions.js";
+import "../bot-model.js";
+
+export const roomTtl = 30 * 60 * 1000;
+const seats = [0, 1, 2, 3];
+const presence = 40_000, sleepGrace = 12_000, heartbeat = 12_000;
+const avatars = new Set(["fox", "panda", "owl", "frog", "tiger", "bear", "octopus", "cat"]);
+const stickers = new Map([["trump", "Козырь!"], ["nice", "Хороший ход!"], ["take", "Забираю!"], ["again", "Реванш?"]]);
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const error = (status, message) => Response.json({error:message}, {status});
+const read = (db, code) => db.prepare("SELECT * FROM server_rooms WHERE room = ?").bind(code).first();
+const nameOf = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
+const live = (member, now) => Boolean(member && !member.sleep && !member.left && now - member.seen < presence);
+const awakeSeat = (state, seat, now) => live(state.members[state.seats[seat]], now);
+const hostSeat = state => Math.max(0, state.seats.indexOf(state.owner));
+const reserved = (member, now) => Boolean(member && !member.left && now < (member.sleep ? member.seen + sleepGrace : member.seen + presence));
+const canManage = (state, key, now) => key === state.owner || state.seats.includes(key) && !live(state.members[state.owner], now);
+const phase = state => state.match ? "ranked" : state.game ? "playing" : "lobby";
+const occupancy = state => state.seats.filter(Boolean).length;
+const label = (state, seat) => state.members[state.seats[seat]]?.name || ["Алия", "Лев", "Мира", "Тимур"][seat];
+
+function avatar(value) {
+  if (avatars.has(value)) return value;
+  return typeof value === "string" && value.length <= 6144 && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : "fox";
+}
+
+function memberOf(body, account, now) {
+  return {name:nameOf(body.name, 16) || "Игрок", avatar:avatar(body.avatar), viewer:uuid.test(body.viewer) ? body.viewer : null,
+    account:account?.id ?? null, seen:now, sleep:false, peer:null, voice:false, mic:false, listening:false};
+}
+
+function touch(state, now) {
+  state.revision++;
+  state.preview = null;
+  const game = state.game;
+  state.due = !game || game.pause ? 0 : now + (game.phase === "roll-result" ? Game.diceResultDelay : game.phase === "trick" ? 1300 : 680);
+}
+
+function move(state, seat, action, now) {
+  if (!Game.act(state.game, seat, action)) return false;
+  if (action.type === "trump") state.game.trumpBy = awakeSeat(state, seat, now) ? label(state, seat) : "Бот";
+  touch(state, now);
+  return true;
+}
+
+function botSeats(state, now) {
+  return state.bots && !state.match ? seats.filter(i => !reserved(state.members[state.seats[i]], now) && !awakeSeat(state, i, now)) : [];
+}
+
+function tick(state, now) {
+  const game = state.game;
+  if (!game || game.pause || state.due > now) return false;
+  if (game.phase === "roll-result") Game.finishDice(game);
+  else if (game.phase === "trick") Game.collect(game, seats.map(i => label(state, i)));
+  else if (["roll", "trump", "bid", "play"].includes(game.phase) && botSeats(state, now).includes(game.turn)) {
+    return move(state, game.turn, Bot.choose(Game.view(game, game.turn), {model:globalThis.FortyOneBotModel, sampleLimit:3}), now);
+  } else return false;
+  touch(state, now);
+  return true;
+}
+
+function view(state, key, now) {
+  const index = state.seats.indexOf(key), seat = index < 0 ? null : index;
+  const members = Object.entries(state.members).filter(([, member]) => live(member, now));
+  const voice = members.filter(([, m]) => m.voice && m.peer).map(([id, m]) => ({
+    id:m.peer, seat:seats.find(i => state.seats[i] === id) ?? null, mic:m.mic, listening:m.listening
+  }));
+  const watchers = new Map();
+  for (const [id, m] of members) {
+    if (state.seats.includes(id)) continue;
+    const previous = watchers.get(m.viewer || id);
+    watchers.set(m.viewer || id, {name:m.name, joined:previous?.joined || m.voice,
+      mic:previous?.mic || m.voice && m.mic, listening:previous?.listening || m.voice && m.listening});
+  }
+  const bots = botSeats(state, now);
+  return {seat, hostSeat:hostSeat(state), manages:canManage(state, key, now), owner:state.owner === key,
+    title:state.members[state.owner].name, seating:state.seating, revision:state.revision, chat:state.chat,
+    players:state.seats.map((id, i) => id && (!bots.includes(i) || id === key) ? state.members[id].name : null),
+    seatNames:state.seats.map(id => state.members[id]?.name ?? null), avatars:state.seats.map(id => state.members[id]?.avatar ?? null),
+    online:seats.map(i => awakeSeat(state, i, now)), free:seats.filter(i => state.seats[i] === null), bots,
+    accountSeats:state.seats.map((id, i) => awakeSeat(state, i, now) && Boolean(state.members[id]?.account)),
+    watchers:[...watchers.values()], voice, botsEnabled:state.bots, reseating:state.reseating,
+    seatSwap:state.swap, cardPreview:state.preview, rankedId:state.match,
+    state:state.game ? Game.view(state.game, seat) : null};
+}
+
+async function write(db, row, state, now, ranked) {
+  const update = db.prepare(`UPDATE server_rooms SET state=?, host=?, seated=?, phase=?, updated_at=?, version=version+1
+    WHERE room=? AND version=?`).bind(JSON.stringify(state), state.members[state.owner].name, occupancy(state), phase(state), now, row.room, row.version);
+  if (!ranked) return (await update.run()).meta.changes > 0;
+  const seed = db.prepare(`INSERT INTO ranked_matches (id, room, host_seat, roster, names, game)
+    SELECT ?, ?, ?, ?, ?, ? FROM server_rooms WHERE room=? AND version=? AND json_extract(state, '$.match')=?`)
+    .bind(state.match, row.room, hostSeat(state), JSON.stringify(ranked), JSON.stringify(seats.map(i => label(state, i))),
+      JSON.stringify(Game.startDice()), row.room, row.version + 1, state.match);
+  const [stored] = await db.batch([update, seed]);
+  return stored.meta.changes > 0;
+}
+
+export async function serveRoom(db, code, body, key, account) {
+  const {kind} = body;
+  if (kind === "create") {
+    const now = Date.now(), member = memberOf(body, account, now);
+    const data = {owner:key, seats:[key,null,null,null], members:{[key]:member}, seating:"random", bots:true,
+      revision:0, due:0, chat:[], game:null, match:null, reseating:false, swap:null, preview:null};
+    await db.prepare("DELETE FROM server_rooms WHERE updated_at <= ?").bind(now - roomTtl).run();
+    const stored = await db.prepare(`INSERT INTO server_rooms(room,host,seated,phase,updated_at,state)
+      SELECT ?,?,1,'lobby',?,? WHERE NOT EXISTS (SELECT 1 FROM public_tables WHERE room=? AND updated_at>?)
+      ON CONFLICT(room) DO NOTHING`).bind(code, member.name, now, JSON.stringify(data), code, now - roomTtl).run();
+    if (stored.meta.changes) return view(data, key, now);
+    const existing = await read(db, code);
+    if (existing && JSON.parse(existing.state).owner === key) return view(JSON.parse(existing.state), key, now);
+    return error(409, "Код уже занят. Открой стол ещё раз.");
+  }
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const row = await read(db, code), now = Date.now();
+    if (!row || row.updated_at <= now - roomTtl) return error(404, "Стол закрыт.");
+    const state = JSON.parse(row.state);
+    let member = state.members[key], dirty = false, ranked;
+    if (!member && kind !== "join") return error(403, "Сначала войди за стол.");
+    if (kind === "join") {
+      if (!member) {
+        for (const id of Object.keys(state.members)) if (id !== state.owner && !state.seats.includes(id) && !live(state.members[id], now)) delete state.members[id];
+        if (Object.keys(state.members).length >= 24) return error(409, "Стол заполнен.");
+        member = state.members[key] = memberOf(body, account, now);
+      } else if (account) member.account = account.id;
+      if (!body.watch && !state.match && !state.seats.includes(key) && (state.game || state.seating === "random")) {
+        const empty = state.seats.indexOf(null);
+        if (empty >= 0) state.seats[empty] = key;
+      }
+      delete member.left;
+      dirty = true;
+    }
+    if (kind === "close") {
+      if (key !== state.owner) return error(403, "Закрыть стол может его создатель.");
+      await db.prepare("DELETE FROM server_rooms WHERE room=? AND json_extract(state, '$.owner')=?").bind(code, key).run();
+      return {closed:true};
+    }
+    if (kind === "sleep") {
+      member.sleep = true;
+      member.seen = now;
+      if (await write(db, row, state, now)) return {ok:true};
+      continue;
+    }
+    if (member.sleep || now - member.seen >= heartbeat || kind !== "sync") {
+      member.seen = now;
+      member.sleep = false;
+      dirty = true;
+    }
+    const player = state.seats.indexOf(key);
+    const manager = canManage(state, key, now);
+    const game = state.game;
+    let rejected;
+    if (kind === "start" && !game && !state.match && manager && player >= 0) {
+      const online = seats.filter(i => awakeSeat(state, i, now));
+      if (online.length !== 4 && !state.bots) return error(409, "Для старта нужны четыре игрока или включённые боты.");
+      if (online.length === 4) {
+        const ids = state.seats.map(id => state.members[id].account);
+        if (!ids.every(Boolean) || new Set(ids).size !== 4) return error(409, "Для рейтинга нужны четыре разных аккаунта.");
+      }
+      if (state.seating === "random") state.seats = Game.shuffle(state.seats);
+      state.reseating = false;
+      state.swap = null;
+      if (online.length === 4) {
+        state.match = crypto.randomUUID();
+        ranked = state.seats.map(id => state.members[id].account);
+      } else state.game = Game.startDice();
+      touch(state, now);
+    } else if (kind === "action" && player >= 0 && game && body.revision === state.revision) {
+      if (!move(state, player, body.action, now)) rejected = "Ход уже изменился или эта карта недоступна.";
+    } else if (kind === "pause-game" && player >= 0 && game && Boolean(game.pause) !== body.paused) {
+      if (body.paused === true) game.pause = {seat:player, name:member.name, players:state.seats.map((_, i) => label(state, i))};
+      else if (body.paused === false && (manager || game.pause?.seat === player)) game.pause = null;
+      touch(state, now);
+    } else if (kind === "advance" && player >= 0) {
+      if (state.match && manager) {
+        const outcome = await db.prepare("SELECT winner FROM ranked_matches WHERE id=?").bind(state.match).first();
+        if (typeof outcome?.winner === "number") {
+          state.match = null;
+          state.seating = "choose";
+          state.reseating = true;
+          touch(state, now);
+        }
+      } else if (game && !game.pause && ["result", "redeal", "over"].includes(game.phase)) {
+        if (game.phase === "over") {state.game = null; state.seating = "choose"; state.reseating = true;}
+        else state.game = Game.deal(game);
+        touch(state, now);
+      }
+    } else if (kind === "leave") {
+      if (state.match && player >= 0) {member.left = true; member.voice = false;}
+      else {
+        if (player >= 0) state.seats[player] = null;
+        if (state.swap?.from === player || state.swap?.to === player) state.swap = null;
+        if (game?.pause?.seat === player) {game.pause = null; touch(state, now);}
+        if (key !== state.owner) delete state.members[key];
+      }
+    } else if (kind === "settings" && manager) {
+      if (typeof body.bots === "boolean") state.bots = body.bots;
+      if (!game && !state.match && ["choose", "random"].includes(body.seating)) {state.seating = body.seating; state.swap = null;}
+    } else if (kind === "account") member.account = account?.id ?? null;
+    else if (kind === "take-seat" && player < 0 && !state.match) {
+      const target = state.seats.indexOf(null);
+      if (target >= 0) state.seats[target] = key;
+    } else if (kind === "choose-seat" && !game && !state.match && seats.includes(body.seat)) {
+      if (state.seats[body.seat] === null) {
+        if (player >= 0) state.seats[player] = null;
+        state.seats[body.seat] = key;
+        state.swap = null;
+      } else if (state.reseating && player >= 0 && player !== body.seat && !state.swap) state.swap = {from:player, to:body.seat};
+    } else if (kind === "seat-swap" && state.swap?.to === player) {
+      const {from,to} = state.swap;
+      if (body.accept === true) [state.seats[from],state.seats[to]] = [state.seats[to],state.seats[from]];
+      state.swap = null;
+    } else if (kind === "voice") {
+      member.peer = typeof body.peer === "string" && /^[\w-]{1,80}$/.test(body.peer) ? body.peer : null;
+      member.voice = body.joined === true;
+      member.mic = body.mic === true;
+      member.listening = body.listening === true;
+    } else if (kind === "card-preview" && player >= 0 && body.raised !== undefined) {
+      const expected = game?.phase === "play" && game.turn === player && `${code}:${game.number}:${player}:${game.hands.map(hand => hand.length).join(".")}`;
+      const rankedKey = state.match && typeof body.key === "string" && body.key.startsWith(`${state.match}:`) && Number(body.key.split(":")[2]) === player;
+      if (body.key === expected || rankedKey) state.preview = body.raised === true ? body.key : null;
+    } else if (["chat", "reaction", "sticker"].includes(kind) && (kind === "chat" || player >= 0)) {
+      const cooldown = kind === "chat" ? "lastChat" : "lastReaction";
+      if (now - (member[cooldown] ?? 0) >= 650) {
+        const sticker = kind === "sticker" && typeof body.id === "string" && (uuid.test(body.id) || stickers.has(body.id)) ? body.id : null;
+        const text = kind === "chat" ? nameOf(body.text, 240) : kind === "reaction" && Reactions.has(body.text) ? body.text
+          : sticker ? stickers.get(sticker) || "Стикер" : null;
+        if (text) {
+          member[cooldown] = now;
+          state.chat = [...state.chat.slice(-39), {seat:player < 0 ? null : player, time:now, name:member.name, text, reaction:kind !== "chat", sticker}];
+        }
+      }
+    }
+    if (kind !== "action" || rejected) dirty = tick(state, now) || dirty;
+    if (!dirty || await write(db, row, state, now, ranked)) return {...view(state, key, now), notice:rejected};
+  }
+  return error(409, "Стол обновился. Попробуй ещё раз.");
+}

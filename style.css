@@ -206,9 +206,6 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
 .speech-1 { left: 7%; bottom: 64%; }
 .speech-2 { left: 50%; top: 29%; transform: translateX(-50%); }
 .speech-3 { right: 7%; bottom: 64%; }
-.quick-reactions { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; margin-top: 8px; }
-.quick-reactions .quiet { min-width: 36px; padding: 5px 8px; font-size: 17px; }
-.game-social { display: flex; flex-wrap: wrap; align-items: start; justify-content: center; gap: 0 6px; }
 .voice-controls { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .voice-controls .quiet { min-height: 36px; padding: 6px 9px; font-size: 13px; }
 .voice-controls .quiet[aria-pressed="true"] { border-color: #e5ba7377; color: var(--gold); }
@@ -449,17 +446,6 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
   box-shadow: 0 0 0 1px #ffe6ad, 0 5px 9px #091525a0;
 }
 .felt .trickcard { width: 58px; height: 83px; font-size: 58px; }
-.table-reactions {
-  min-height: 50px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 5px 14px;
-  margin: 2px 0;
-}
-.reaction-item { display: inline-flex; gap: 4px; align-items: center; }
-.reaction-item > small { max-width: 11ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sticker-tabs { margin-bottom: 13px; }
 .sticker-tabs [aria-pressed="true"] { border-color: var(--gold); color: var(--gold); }
 .sticker-content { display: grid; gap: 9px; }
@@ -496,9 +482,9 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
 .sticker-upload:has(input:disabled) { opacity: .5; }
 .sticker-status:empty { display: none; }
 .reaction-emoji { display: inline-block; font-size: 26px; line-height: 1; animation: reaction-pop .62s both; }
-.reaction-emoji[data-emoji="🔥"], .reaction-emoji[data-emoji="😮"] { animation-name: reaction-spark; }
-.reaction-emoji[data-emoji="😄"], .reaction-emoji[data-emoji="👏"], .reaction-emoji[data-emoji="🤝"] { animation-name: reaction-wiggle; }
-.reaction-emoji[data-emoji="✊"], .reaction-emoji[data-emoji="🖕"] { animation-name: reaction-punch; }
+.reaction-emoji[data-emoji="🤯"], .reaction-emoji[data-emoji="🫪"], .reaction-emoji[data-emoji="🤬"] { animation-name: reaction-spark; }
+.reaction-emoji[data-emoji="🤣"], .reaction-emoji[data-emoji="🤨"], .reaction-emoji[data-emoji="😘"] { animation-name: reaction-wiggle; }
+.reaction-emoji[data-emoji="🖕"] { animation-name: reaction-punch; }
 @keyframes reaction-pop {
   0% { transform: scale(.25); opacity: 0; } 55% { transform: scale(1.4) rotate(-13deg); } 100% { transform: scale(1); opacity: 1; }
 }
@@ -555,7 +541,6 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .gamebar .quiet { padding-inline: 5px; font-size: 12px; }
   .seat-person { gap: 2px; }
   .seat-person strong { max-width: 6ch; }
-  .quick-reactions .quiet { min-width: 32px; padding-inline: 5px; }
 }
 .tournament-panel { max-width: 900px; }
 .tournament-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; }
@@ -595,10 +580,40 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   flex-direction: column;
   gap: 6px;
 }
-.game-stage, .game-sidebar { display: contents; }
+.game-stage, .game-sidebar, .turn-area { display: contents; }
+.reaction-dock {
+  order: 4;
+  display: grid;
+  grid-template-columns: repeat(6,minmax(0,1fr));
+  gap: 3px;
+  min-width: 0;
+}
+.reaction-dock .quiet { padding: 2px; min-height: 32px; font-size: 19px; line-height: 1; }
+.seat-avatar { position: relative; display: inline-flex; flex: 0 0 auto; }
+.avatar-reaction {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #12372ceb;
+  pointer-events: none;
+}
+.avatar-reaction:empty { display: none; }
+.avatar-reaction .reaction-emoji { font-size: clamp(21px,4cqw,34px); }
+.avatar-reaction .table-sticker, .avatar-reaction .sticker-art { width: 100%; height: 100%; object-fit: contain; }
+.table-audio { order: 7; min-width: 0; }
+.game-screen .table-audio .voice-controls { justify-content: center; }
+@container game (orientation: portrait) {
+  .dice-stage .turn-area { order: 4; display: grid; grid-template-columns: minmax(0, 1fr) minmax(94px,34%); align-items: start; gap: 6px; }
+  .dice-stage .turn-area .controls { grid-area: 1 / 1; }
+  .dice-stage .turn-area .game-tools { grid-area: 1 / 2; justify-content: start; align-content: start; gap: 4px; }
+  .dice-stage .game-tools .quiet { padding-inline: 6px; }
+}
 .game-screen > .gamebar { margin: 0; min-width: 0; }
 .game-tools { order: 1; gap: 5px; }
-.game-tools .quiet, .game-social > .quiet, .reaction-menu summary {
+.game-tools .quiet {
   min-height: 34px;
   padding: 6px 9px;
   font-size: 13px;
@@ -619,24 +634,10 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .game-hand .handhead { min-height: 28px; margin: 1px 0 0; }
 .game-hand .handhead h3 { font-size: 18px; }
 .game-hand .hand { padding-top: 19px; padding-bottom: 14px; }
-.game-screen .game-social {
-  order: 6;
-  gap: 5px;
-  justify-content: start;
-  align-items: start;
-}
 .game-screen .voice-controls { margin-top: 0; justify-content: start; }
 .game-screen .voice-controls .quiet { min-height: 34px; }
 .game-screen .voice-status { text-align: start; }
-.game-screen .table-reactions { order: 7; margin: 0; }
-.game-screen .table-reactions:empty { display: none; }
 .game-result { order: 8; min-width: 0; }
-.reaction-menu { width: max-content; max-width: 100%; }
-.reaction-menu[open] { width: 100%; }
-.reaction-menu summary { list-style: none; width: max-content; cursor: pointer; }
-.reaction-menu summary::-webkit-details-marker { display: none; }
-.reaction-menu[open] summary { color: var(--gold); border-color: #e5ba7377; }
-.reaction-menu .quick-reactions { margin: 5px 0 2px; justify-content: start; }
 
 .game-screen .seat {
   width: max-content;
@@ -736,15 +737,14 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .game-screen > .gamebar { grid-area: title; }
   .game-stage { grid-area: stage; display: grid; gap: 6px; min-width: 0; }
   .game-sidebar { grid-area: sidebar; display: grid; align-content: start; gap: 6px; min-width: 0; }
-  .game-screen .game-stage > *, .game-screen .game-sidebar > * { order: 0; }
+  .game-screen .game-stage > *, .game-screen .game-sidebar > *, .game-screen .turn-area > * { order: 0; }
   .game-screen .gamebar h2 { font-size: clamp(19px, 3.5cqw, 27px); }
   .game-screen .controls { display: grid; gap: 6px; padding: 9px; }
   .game-screen .controls .primary { width: 100%; }
   .game-screen .controls .choices > .primary { width: auto; }
   .game-screen .controls .choices > :only-child.primary { width: 100%; }
   .game-screen .decision-panel { width: 100%; }
-  .game-screen .game-tools, .game-screen .game-social { justify-content: flex-start; }
-  .game-screen .table-reactions { justify-content: flex-start; }
+  .game-screen .game-tools { justify-content: flex-start; }
   .game-screen .felt { height: clamp(280px, 50cqh, 535px); }
   .game-screen.without-hand .felt { height: clamp(310px, 68cqh, 652px); }
   .tables-panel, .table-lobby { max-width: 960px; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); }
@@ -794,7 +794,7 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .game-screen .controls p { font-size: 11px; }
   .game-screen .controls .primary { min-height: 32px; padding: 6px 8px; font-size: 13px; }
   .game-screen .controls .chip { min-height: 32px; padding: 5px 7px; font-size: 12px; }
-  .game-tools .quiet, .game-social > .quiet, .reaction-menu summary, .game-screen .voice-controls .quiet {
+  .game-tools .quiet, .game-screen .voice-controls .quiet {
     min-height: 30px;
     padding: 5px 7px;
     font-size: 11px;
@@ -859,5 +859,5 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .game-screen .trickcard.t1 { transform: translate(-36px, 3px) rotate(-9deg); }
   .game-screen .trickcard.t2 { transform: translate(-14px, -5px) rotate(-4deg); }
   .game-screen .trickcard.t3 { transform: translate(10px, -4px) rotate(3deg); }
-  .game-social > .quiet, .reaction-menu summary, .game-screen .voice-controls .quiet { padding-inline: 6px; }
+  .game-screen .voice-controls .quiet { padding-inline: 6px; }
 }
