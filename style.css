@@ -597,17 +597,26 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .seat-avatar { position: relative; display: inline-flex; flex: 0 0 auto; }
 .avatar-reaction {
   position: absolute;
-  inset: 0;
+  top: -100%;
+  left: -100%;
+  width: 300%;
+  height: 300%;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
-  overflow: hidden;
-  border-radius: 50%;
-  background: #12372ceb;
+  overflow: clip;
+  overflow-clip-margin: 8px;
+  filter: drop-shadow(0 3px 6px #071a17a6);
   pointer-events: none;
 }
 .avatar-reaction:empty { display: none; }
-.avatar-reaction .reaction-emoji { font-size: clamp(21px,4cqw,34px); }
+.avatar-reaction .reaction-emoji { font-size: calc(3 * var(--seat-avatar-size, 36px)); }
 .avatar-reaction .table-sticker, .avatar-reaction .sticker-art { width: 100%; height: 100%; object-fit: contain; }
+.avatar-reaction .sticker-card b { font-size: 32px; }
+.avatar-reaction .sticker-card small { font-size: 11px; }
+.game-screen .s1 .avatar-reaction { left: -60%; }
+.game-screen .s3 .avatar-reaction { left: -140%; }
+.game-screen .middle { z-index: 2; }
 .table-audio { order: 7; min-width: 0; }
 .game-screen .table-audio .voice-controls { justify-content: center; }
 @container game (orientation: portrait) {
@@ -646,6 +655,7 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .game-result { order: 8; min-width: 0; }
 
 .game-screen .seat {
+  --seat-avatar-size: clamp(34px, 4.5cqw, 49px);
   width: max-content;
   max-width: min(32%, 190px);
   padding: 4px 6px;
@@ -668,8 +678,8 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .game-screen .s3 { left: auto; right: 8px; }
 .game-screen .seat-person { min-width: 0; gap: 6px; }
 .game-screen .seat .avatar {
-  width: clamp(34px, 4.5cqw, 49px);
-  height: clamp(34px, 4.5cqw, 49px);
+  width: var(--seat-avatar-size);
+  height: var(--seat-avatar-size);
   font-size: clamp(20px, 2.7cqw, 29px);
   box-shadow: 0 2px 5px #081a1270;
 }
@@ -821,8 +831,8 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   }
   .game-hand .playing[aria-pressed="true"] { --lift: 13px; }
   .game-hand .corner { font-size: clamp(16px, 4.7cqh, 22px); }
-  .game-screen .seat { padding: 3px 4px; max-width: 34%; }
-  .game-screen .seat .avatar { width: 34px; height: 34px; font-size: 20px; }
+  .game-screen .seat { --seat-avatar-size: 34px; padding: 3px 4px; max-width: 34%; }
+  .game-screen .seat .avatar { font-size: 20px; }
   .game-screen .seat-role small, .game-screen .seat-tricks { font-size: 9px; }
   .game-screen .s0 :is(.seat-context, .card-backs), .game-screen .s2 :is(.seat-context, .card-backs) {
     position: absolute;
