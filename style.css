@@ -829,6 +829,10 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
     right: calc(100% + 4px);
     transform: translateY(-50%);
   }
+  .game-screen:not(.without-hand) .s0 .seat-tricks {
+    inset: auto auto 1px calc(100% + 4px);
+    transform: none;
+  }
   .game-screen .s0 { bottom: 5px; }
   .game-screen .s2 { top: 5px; }
   .game-screen .felt > .trump-badge { inset: auto auto 5px 7px; gap: 3px; padding: 3px 5px; }
