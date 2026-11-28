@@ -1,12 +1,14 @@
 "use strict";
 const GameSound = (() => {
   const button = document.getElementById("sound");
+  const cardCues = Array.from({length:10}, (_, i) => `card-move-${i + 1}`);
   const cues = {
     limit:"bass-boost-drop.mp3", loss:"epic-fail-funny.mp3",
-    winA:"counter-terrorists-win.mp3", winB:"terrorist-wins.mp3"
+    winA:"counter-terrorists-win.mp3", winB:"terrorist-wins.mp3",
+    ...Object.fromEntries(cardCues.map(key => [key, `${key}.wav`]))
   };
   const buffers = new Map(), voices = new Set();
-  let audio, output, previous, forced = false, muted = false, nextLoad = 0;
+  let audio, output, previous, lastCardCue, forced = false, muted = false, nextLoad = 0;
   try {muted = localStorage.getItem("41-muted") === "true";} catch {}
 
   function paint() {
@@ -81,6 +83,16 @@ const GameSound = (() => {
     forced = next;
     paint();
   }
+  function playCardCue(start) {
+    const ready = cardCues.filter(key => buffers.has(key));
+    if (!ready.length) {
+      tone(330, 180, start, .09, .085);
+      return .09;
+    }
+    const choices = ready.length > 1 ? ready.filter(key => key !== lastCardCue) : ready;
+    lastCardCue = choices[Math.floor(Math.random() * choices.length)];
+    return playCue(lastCardCue, start, .50);
+  }
   function update(game, seat, myTurn) {
     const remaining = game.counts.reduce((sum, count) => sum + count, 0);
     const last = previous;
@@ -91,13 +103,13 @@ const GameSound = (() => {
     if (muted || forced || audio?.state !== "running" || document.hidden) return outcome;
     const now = audio.currentTime + .01;
     const played = last?.deal === game.number && last.remaining > remaining;
-    if (played) tone(330, 180, now, .09, .085);
+    const cardDuration = played ? playCardCue(now) : 0;
     const firstWin = outcome === "win" && Math.random() < .5 ? "winA" : "winB";
     const victory = buffers.has(firstWin) ? firstWin : firstWin === "winA" ? "winB" : "winA";
     const finish = outcome ? playCue(outcome === "win" ? victory : "loss", now, .70) : 0;
     if (reached) playCue("limit", now + (finish ? finish + .1 : .05), .45);
     if (myTurn && (!last?.myTurn || last.deal !== game.number || last.phase === "trump") && seat !== null) {
-      const start = played ? now + .12 : now;
+      const start = cardDuration ? now + Math.min(cardDuration + .02, .26) : now;
       tone(523.25, 523.25, start, .23, .065);
       tone(659.25, 659.25, start + .10, .27, .050);
     }

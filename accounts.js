@@ -69,6 +69,10 @@ const RoomAccounts = (() => {
       profile = null;
     },
     async leaders() {return (await call("/leaders", undefined, false)).players;},
+    async tournaments() {return (await call("/tournaments", undefined, false)).tournaments;},
+    tournament(id) {return call("/tournaments/" + id);},
+    createTournament(body) {return call("/tournaments", body);},
+    changeTournament(id, body) {return call("/tournaments/" + id, body);},
     isStickerId,
     stickerUrl(id) {return service && isStickerId(id) ? service + "/stickers/" + id + "/image" : "";},
     async stickers() {return (await call("/stickers")).stickers;},

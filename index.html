@@ -7,24 +7,33 @@
   <meta name="turn-endpoint" content="https://sorok-odin-turn.dadofwar1234.workers.dev/ice">
   <meta name="accounts-endpoint" content="https://sorok-odin-accounts.dadofwar1234.workers.dev">
   <title>Сорок один · Карточная игра</title>
-  <link rel="stylesheet" href="style.css?v=14">
+  <link rel="stylesheet" href="style.css?v=15">
+  <script defer src="orientation.js?v=1"></script>
   <script defer src="peerjs.min.js"></script>
   <script defer src="game.js?v=6"></script>
   <script defer src="bot.js?v=1"></script>
   <script defer src="network.js?v=11"></script>
-  <script defer src="sound.js?v=7"></script>
+  <script defer src="sound.js?v=8"></script>
   <script defer src="voice.js?v=13"></script>
-  <script defer src="accounts.js?v=3"></script>
+  <script defer src="accounts.js?v=4"></script>
   <script defer src="stickers.js?v=1"></script>
-  <script defer src="app.js?v=16"></script>
+  <script defer src="tournaments.js?v=1"></script>
+  <script defer src="app.js?v=17"></script>
 </head>
 <body>
+<div id="gameViewport">
 <header><a class="brand" href="#" id="brand"><span class="mark">♠</span>Сорок один</a>
   <div class="actions"><button class="quiet" id="account" hidden>Аккаунт</button><button class="quiet" id="sound" aria-label="Звук" aria-pressed="true">Звук</button>
-  <button class="quiet" id="rules">Правила</button></div></header>
+  <button class="quiet" id="rules">Правила</button><details class="orientation-menu"><summary class="quiet" aria-label="Ориентация" title="Ориентация">↻</summary>
+    <div class="orientation-options" role="group" aria-label="Ориентация экрана">
+      <button type="button" class="quiet" data-orientation="auto">Авто</button>
+      <button type="button" class="quiet" data-orientation="landscape">Горизонтально</button>
+      <button type="button" class="quiet" data-orientation="portrait">Вертикально</button>
+    </div></details></div></header>
 <main id="screen"></main>
 <div id="matchEffect" class="match-effect" aria-hidden="true"></div>
 <dialog id="modal"><div id="modalBody"></div><button id="closeModal" class="primary">Понятно</button></dialog>
 <noscript>Для игры включи JavaScript в браузере.</noscript>
+</div>
 </body>
 </html>

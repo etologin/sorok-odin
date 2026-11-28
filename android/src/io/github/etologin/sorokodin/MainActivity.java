@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -41,6 +42,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        setOrientation(getPreferences(MODE_PRIVATE).getString("orientation", "auto"));
         root = new FrameLayout(this);
         root.setBackgroundColor(FELT);
         getWindow().setStatusBarColor(FELT);
@@ -67,6 +69,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setUserAgentString(settings.getUserAgentString() + " SorokOdinAndroid/1.3");
         gameView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -112,6 +115,18 @@ public final class MainActivity extends Activity {
         gameView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri target = request.getUrl();
+                if ("sorok-orientation".equals(target.getScheme())) {
+                    String current = view.getUrl();
+                    if (request.isForMainFrame() && current != null && isGameAddress(Uri.parse(current))) {
+                        String value = target.getHost();
+                        if ("auto".equals(value) || "landscape".equals(value) || "portrait".equals(value)) {
+                            getPreferences(MODE_PRIVATE).edit().putString("orientation", value).apply();
+                            setOrientation(value);
+                        }
+                    }
+                    return true;
+                }
                 return request.isForMainFrame() && !isGameAddress(request.getUrl());
             }
 
@@ -141,6 +156,13 @@ public final class MainActivity extends Activity {
     private static boolean isGameAddress(Uri address) {
         String path = address.getPath();
         return isGameOrigin(address) && path != null && (path.equals("/sorok-odin") || path.startsWith("/sorok-odin/"));
+    }
+
+    private void setOrientation(String value) {
+        int orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        if ("landscape".equals(value)) orientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+        else if ("portrait".equals(value)) orientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        setRequestedOrientation(orientation);
     }
 
     private static boolean isGameOrigin(Uri address) {

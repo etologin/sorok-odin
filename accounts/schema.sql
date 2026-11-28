@@ -77,3 +77,15 @@ CREATE TABLE IF NOT EXISTS account_stickers (
 );
 
 CREATE INDEX IF NOT EXISTS stickers_by_owner ON account_stickers (owner_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS tournaments (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES accounts(id),
+  title TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS tournament_list ON tournaments (created_at DESC);

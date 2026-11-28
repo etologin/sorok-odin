@@ -1,5 +1,6 @@
 import Game from "../game.js";
 import {stickerImage, stickerLibrary} from "./stickers.mjs";
+import {createTournament, listTournaments, manageTournament, readTournament} from "./tournaments.mjs";
 
 const encoder = new TextEncoder();
 const loginPattern = /^[a-zа-яё0-9_-]{3,16}$/iu;
@@ -223,6 +224,25 @@ async function updateTable(db, env, request, close) {
 async function endpoint(request, env, path) {
   const db = env.DB;
   const {method} = request;
+  if (path === "/tournaments" && method === "GET") return listTournaments(db);
+  if (path === "/tournaments" && method === "POST") {
+    const account = await authorize(request, db);
+    await rateLimit(env.ROOM_LIMIT, "tournaments:" + account.id);
+    const body = await jsonBody(request);
+    if (body.id !== undefined && (typeof body.id !== "string" || !idPattern.test(body.id))) {
+      throw new ApiError(400, "Проверь данные турнира.");
+    }
+    return createTournament(db, account, body);
+  }
+  const tournament = path.match(/^\/tournaments\/([0-9a-f-]+)$/);
+  if (tournament && idPattern.test(tournament[1])) {
+    if (method === "GET") return readTournament(db, tournament[1], await authorize(request, db, false));
+    if (method === "POST") {
+      const account = await authorize(request, db);
+      await rateLimit(env.ROOM_LIMIT, "tournament:" + account.id);
+      return manageTournament(db, tournament[1], account, await jsonBody(request));
+    }
+  }
   const stickerRoute = path.match(/^\/stickers(?:\/([0-9a-f-]+)(\/image)?)?$/);
   if (stickerRoute && (!stickerRoute[1] || idPattern.test(stickerRoute[1]))) {
     const [, id, image] = stickerRoute;

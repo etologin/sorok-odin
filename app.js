@@ -35,6 +35,7 @@
   let ticketAccepted, roomAccountTimer, profileRequest, nextProfileCheck = 0;
   let nextTicketCheck = 0, refreshTicketAt = 0, accountSeats = [];
   let publicTable, directoryTimer;
+  let tournamentView, tournamentId;
   const voice = RoomVoice.create({
     id: () => network?.id,
     call: (id, stream) => network?.call(id, stream)
@@ -67,6 +68,7 @@
   }
   function accountChanged() {
     paintAccount();
+    tournamentView?.refresh();
     if (mode === "guest") shareTicket();
     if (mode === "host" && network?.id) broadcast(false);
     if (ranked) {
@@ -143,6 +145,10 @@
     <li>Взял не меньше ставки — прибавь её стоимость, недобрал — вычти. Лишние взятки дополнительных очков не дают.</li>
     <li>Пара побеждает, когда у одного 41 очко или больше, а у напарника счёт выше нуля. При одновременной победе сравниваются суммы пар. Если равны, играется ещё одна раздача.</li></ol>`));
   function clean() {
+    tournamentView?.close();
+    tournamentView = null;
+    tournamentId = null;
+    $("gameViewport").scrollTop = 0;
     clearInterval(directoryTimer);
     clearInterval(roomAccountTimer);
     window.removeEventListener("online", wakeRoomAccount);
@@ -176,16 +182,18 @@
     screen.innerHTML = `<section class="home"><div class="homecopy">
       <div class="motif" aria-hidden="true">${G.suits.map(s => G.symbols[s]).join(" ")}</div><h1>Сорок <br>один</h1>
       <p>Парная карточная игра до 41 очка. Собери друзей за одним столом.</p>
-      <div class="actions">${button("friends","Играть с друзьями")}${button("practice","Сыграть с ботами","secondary")}${A.enabled ? button("leaders","Рейтинг игроков","quiet") : ""}</div>
+      <div class="actions">${button("friends","Играть с друзьями")}${button("practice","Сыграть с ботами","secondary")}${A.enabled ? button("tournaments","Турниры","secondary") + button("leaders","Рейтинг игроков","quiet") : ""}</div>
       </div><div class="art" aria-hidden="true"><div class="orbit"></div>${card("s13","hero-card back")}${card("h14","hero-card front")}</div></section>`;
     on("practice", () => {mode = "solo"; players = [nickname || "Игрок", null, null, null]; seatAvatars[0] = profileAvatar; start();});
     on("friends", () => setup());
     on("leaders", openLeaders);
+    on("tournaments", () => showTournaments());
     if (message) showModal(`<h2>Комната закрыта</h2><p>${esc(message)}</p>`);
   }
   function leave() {
     if (mode === "home") return;
-    if (mode === "setup") {home(); return;}
+    if (mode === "setup" || mode === "tournaments") {home(); return;}
+    if (mode === "tournament") {showTournaments(tournamentId); return;}
     showModal(`<h2>Выйти из игры?</h2><p>${mode === "host" ? "Комната закроется для всех игроков." : "Текущая партия на этом устройстве завершится."}</p><br>${button("exitGame","Выйти","secondary")}`);
     on("exitGame", () => {
       dialog.close();
@@ -196,6 +204,19 @@
       } else if (mode === "guest" && network?.send({kind:"leave"})) setTimeout(exit, 250);
       else exit();
     });
+  }
+  function showTournaments(id = null) {
+    clean();
+    forgetSession();
+    mode = "tournaments";
+    tournamentView = TournamentUI.open(screen, id, {escape:esc, back:home, signIn:() => openAccount(), enter:enterTournamentGame});
+  }
+  function enterTournamentGame(tournament, match, watch) {
+    clean();
+    mode = "tournament";
+    tournamentId = tournament;
+    saveSession({mode, tournament, match, watch});
+    connectRanked(match, watch);
   }
   on("brand", e => {e.preventDefault(); leave();});
   function card(c, cls, position = null) {
@@ -748,8 +769,8 @@
   }
   function paintRanked() {
     if (state) {render(); return;}
-    screen.innerHTML = `<section class="panel"><h2>Рейтинговая партия</h2>
-      <p role="status">${esc(ranked.error || "Загружаем стол…")}</p>${button("leave", "Выйти из комнаты", "quiet")}</section>`;
+    screen.innerHTML = `<section class="panel"><h2>${mode === "tournament" ? "Турнирная партия" : "Рейтинговая партия"}</h2>
+      <p role="status">${esc(ranked.error || "Загружаем стол…")}</p>${button("leave", mode === "tournament" ? "К сетке турнира" : "Выйти из комнаты", "quiet")}</section>`;
     on("leave", leave);
   }
   function applyRanked(match, result) {
@@ -761,6 +782,10 @@
     seat = result.seat;
     hostSeat = result.hostSeat;
     match.names = result.players;
+    if (mode === "tournament") {
+      players = result.players;
+      seatAvatars[seat] = profileAvatar;
+    }
     match.version = result.version;
     state = result.state;
     paintRanked();
@@ -1464,6 +1489,7 @@
         if (g.phase === "over") {
           detail = "Рейтинг обновлён.";
           if (mode === "host") choices = button("advance", "К рассадке");
+          if (mode === "tournament") choices = button("advance", "К сетке турнира");
         } else if (seat !== null) choices = button("advance", "Следующая раздача");
       } else if (mode !== "guest") choices = button("advance", g.phase === "over" ? (mode === "host" ? "К рассадке" : "Новая партия") : "Следующая раздача");
       else detail += " Продолжает ведущий.";
@@ -1497,7 +1523,7 @@
     const expandedReactions = Boolean(screen.querySelector(".reaction-menu[open]"));
     const trump = g.dice ? "" : trumpBadge(g);
     screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}">
-      <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>${trump}</div>
+      <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div></div>
       <div class="game-stage">
       <div class="felt">${trump}${players.map((_,i) => {
         const bot = isBot(i, g);
@@ -1525,7 +1551,8 @@
       <div class="game-sidebar">
         ${statusMarkup()}
         <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>
-        <div class="game-tools actions">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}</div>
+        <div class="game-tools actions">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}
+          ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div>
         ${room ? `<div class="game-social">${seat !== null ? reactionMenu + button("stickers", "Стикеры", "quiet") : ""}${voicePanel()}</div>
           <div class="table-reactions" id="tableReactions" aria-live="polite"></div>` : ""}
         ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;
@@ -1533,12 +1560,14 @@
       ${mode === "guest" && room ? button("syncGame", "Обновить стол", "quiet") : ""}`));
     on("syncGame", () => {dialog.close(); network.send({kind:"sync"});});
     on("pauseGame", () => requestPause(true));
+    on("tournamentBracket", leave);
     on("resumeGame", () => requestPause(false));
     on("rollDice", () => action("roll"));
     on("advance", () => {
       if (ranked) {
         if (state.phase !== "over") {rankedMove("advance"); return;}
         if (mode === "host") returnToSeating();
+        if (mode === "tournament") showTournaments(tournamentId);
         return;
       }
       if (game.pause) return;
@@ -1566,7 +1595,10 @@
     });
   }
   const previous = readSession();
-  if (previous?.mode === "solo" && previous.game && !validCode(invitation)) {
+  if (A.enabled && previous?.mode === "tournament" && A.isStickerId(previous.match) && A.isStickerId(previous.tournament)
+      && !validCode(invitation)) {
+    enterTournamentGame(previous.tournament, previous.match, previous.watch === true);
+  } else if (previous?.mode === "solo" && previous.game && !validCode(invitation)) {
     mode = "solo";
     game = previous.game;
     players = [previous.name, null, null, null];
