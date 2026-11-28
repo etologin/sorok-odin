@@ -1578,7 +1578,11 @@
     const expandedReactions = Boolean(screen.querySelector(".reaction-menu[open]"));
     const trump = g.dice ? "" : trumpBadge(g);
     screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}">
-      <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div></div>
+      <div class="gamebar">
+        <div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>
+        <div class="game-tools">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}
+          ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div>
+      </div>
       <div class="game-stage">
       <div class="felt">${trump}${players.map((_,i) => {
         const bot = isBot(i, g);
@@ -1606,8 +1610,6 @@
       <div class="game-sidebar">
         ${statusMarkup()}
         <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>
-        <div class="game-tools actions">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}
-          ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div>
         ${room ? `<div class="game-social">${seat !== null ? reactionMenu + button("stickers", "Стикеры", "quiet") : ""}${voicePanel()}</div>
           <div class="table-reactions" id="tableReactions" aria-live="polite"></div>` : ""}
         ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;

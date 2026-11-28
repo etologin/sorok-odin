@@ -596,8 +596,14 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   gap: 6px;
 }
 .game-stage, .game-sidebar { display: contents; }
-.game-screen > .gamebar { margin: 0; min-width: 0; }
-.game-tools { order: 1; gap: 5px; }
+.game-screen > .gamebar { margin: 0; min-width: 0; flex-wrap: wrap; }
+.game-tools {
+  display: flex;
+  flex: 1 1 8rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+}
 .game-tools .quiet, .game-social > .quiet, .reaction-menu summary {
   min-height: 34px;
   padding: 6px 9px;
@@ -700,7 +706,6 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   header { height: 48px; }
   main:has(.game-screen) { padding: 8px; }
   .game-screen:not(.without-hand) .felt { min-height: 0; height: clamp(226px, calc(48cqh - 47px), 273px); }
-  .game-tools { order: 6; }
   .game-screen .controls { padding: 8px; }
   .game-hand .hand { --fan-depth: .65; --fan-scale: .88; padding-top: 11px; padding-bottom: 7px; }
   .game-screen .seat { padding-block: 3px; }
@@ -743,7 +748,7 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .game-screen .controls .choices > .primary { width: auto; }
   .game-screen .controls .choices > :only-child.primary { width: 100%; }
   .game-screen .decision-panel { width: 100%; }
-  .game-screen .game-tools, .game-screen .game-social { justify-content: flex-start; }
+  .game-screen .game-social { justify-content: flex-start; }
   .game-screen .table-reactions { justify-content: flex-start; }
   .game-screen .felt { height: clamp(280px, 50cqh, 535px); }
   .game-screen.without-hand .felt { height: clamp(310px, 68cqh, 652px); }
