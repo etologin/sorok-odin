@@ -229,10 +229,12 @@
   }
   function home(message = "") {
     clean();
+    const download = /\bSorokOdinAndroid\//.test(navigator.userAgent) ? ""
+      : '<a class="quiet home-download" href="https://github.com/etologin/sorok-odin/releases/latest/download/Sorok-odin.apk">Скачать APK для Android</a>';
     screen.innerHTML = `<section class="home"><div class="homecopy">
       <div class="motif" aria-hidden="true">${G.suits.map(s => G.symbols[s]).join(" ")}</div><h1>Сорок <br>один</h1>
       <p>Парная карточная игра до 41 очка. Собери друзей за одним столом.</p>
-      <div class="actions">${button("friends","Играть с друзьями")}${button("practice","Сыграть с ботами","secondary")}${A.enabled ? button("tournaments","Турниры","secondary") + button("leaders","Рейтинг игроков","quiet") : ""}</div>
+      <div class="actions">${button("friends","Играть с друзьями")}${button("practice","Сыграть с ботами","secondary")}${A.enabled ? button("tournaments","Турниры","secondary") + button("leaders","Рейтинг игроков","quiet") : ""}${download}</div>
       </div><div class="art" aria-hidden="true"><div class="orbit"></div>${card("s13","hero-card back")}${card("h14","hero-card front")}</div></section>`;
     on("practice", () => {
       if (A.enabled) {createServerTable(true); return;}

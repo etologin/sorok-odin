@@ -32,6 +32,7 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
 @container game (max-width:720px){header{height:54px}.brand{font-size:20px}.quiet{padding:7px 12px}main{padding:12px}.home{grid-template-columns:1fr;align-content:center;min-height:calc(100cqh - 85px)}.homecopy{padding:22px 26px 30px;grid-row:2;text-align:center}.homecopy h1{font-size:clamp(51px,12cqw,75px);margin:10px 0}.homecopy h1 br{display:none}.homecopy p{margin:12px auto 18px}.homecopy .actions{align-items:stretch}.art{grid-row:1;height:clamp(160px,26cqh,250px);margin-top:24px}.hero-card{width:102px;font-size:102px}.orbit{width:166px}.motif{font-size:16px}.gamebar h2{font-size:19px}.felt{min-height:232px;height:30cqh;border-radius:25px}.seat{font-size:13px}.seat strong{max-width:10ch}.seat small{font-size:11px}.seat .stack{height:15px;font-size:17px}.s1{left:15%}.s3{left:85%}.controls{padding:10px;margin:9px 0}.chip{padding:7px 9px}.trickcard{width:35px;height:50px;font-size:35px}.trickcard.t1{transform:translateX(-32px) rotate(-8deg)}.trickcard.t3{transform:translateX(32px) rotate(8deg)}.panel{margin:15px auto}.home h1 br:after{content:" "}}
 @media(prefers-reduced-motion:no-preference){.playing,.chip,button{transition:transform .15s,background .15s}}
 .decision-panel { display: grid; gap: 8px; }
+.home-download { min-width: 218px; color: inherit; text-align: center; text-decoration: none; }
 .decision-panel .primary { justify-self: start; min-height: 44px; }
 .chip[aria-pressed="true"] { border-color: var(--gold); background: #4a5238; color: #ffe4a8; }
 .trump-badge {
@@ -775,7 +776,7 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .home h1 br { display: none; }
   .homecopy p { margin: 8px 0 12px; font-size: 14px; }
   .homecopy .actions { align-items: start; gap: 6px; }
-  .homecopy button { min-width: 0; padding: 8px 12px; }
+  .homecopy :is(button, .home-download) { min-width: 0; padding: 8px 12px; }
   .art { grid-row: auto; height: clamp(142px, 51cqh, 320px); margin: 0; }
   .hero-card { width: clamp(80px, 27cqh, 166px); font-size: clamp(80px, 27cqh, 166px); }
   .orbit { width: clamp(116px, 40cqh, 245px); }
