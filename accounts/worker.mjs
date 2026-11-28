@@ -226,11 +226,13 @@ async function updateTable(db, env, request, close) {
 async function endpoint(request, env, path) {
   const db = env.DB;
   const {method} = request;
-  if (path === "/tournaments" && method === "GET") return listTournaments(db, new URL(request.url).searchParams.get("view") === "current");
-  if (path === "/tournaments/history" && method === "GET") {
-    const after = new URL(request.url).searchParams.get("after");
+  if (method === "GET" && ["/tournaments", "/tournaments/history"].includes(path)) {
+    const query = new URL(request.url).searchParams;
+    const accountId = query.get("scope") === "mine" ? (await authorize(request, db)).id : null;
+    if (path === "/tournaments") return listTournaments(db, query.get("view") === "current", accountId);
+    const after = query.get("after");
     if (after !== null && !idPattern.test(after)) throw new ApiError(400, "Проверь страницу истории.");
-    return listTournamentHistory(db, after);
+    return listTournamentHistory(db, after, accountId);
   }
   if (path === "/tournaments" && method === "POST") {
     const account = await authorize(request, db);

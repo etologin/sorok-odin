@@ -69,8 +69,16 @@ const RoomAccounts = (() => {
       profile = null;
     },
     async leaders() {return (await call("/leaders", undefined, false)).players;},
-    async tournaments() {return (await call("/tournaments?view=current", undefined, false)).tournaments;},
-    tournamentHistory(after) {return call("/tournaments/history" + (after ? "?after=" + encodeURIComponent(after) : ""), undefined, false);},
+    async tournaments(mine = false) {
+      return (await call("/tournaments?view=current" + (mine ? "&scope=mine" : ""), undefined, mine)).tournaments;
+    },
+    tournamentHistory(after, mine = false) {
+      const params = new URLSearchParams();
+      if (after) params.set("after", after);
+      if (mine) params.set("scope", "mine");
+      const query = params.toString();
+      return call("/tournaments/history" + (query ? "?" + query : ""), undefined, mine);
+    },
     tournament(id) {return call("/tournaments/" + id);},
     createTournament(body) {return call("/tournaments", body);},
     changeTournament(id, body) {return call("/tournaments/" + id, body);},

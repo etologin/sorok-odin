@@ -7,30 +7,39 @@ const lookup = (db, id) => db.prepare("SELECT * FROM tournaments WHERE id = ?").
 const has = (entry, id) => entry.players.some(member => member.id === id);
 const teamFor = (state, id) => state.teams.find(team => has(team, id));
 const seriesScore = series => [0, 1].map(team => series.games.filter(game => game.winner === team).length);
-const historyDate = "COALESCE(json_extract(state, '$.finishedAt'), created_at)";
+const historyDate = "COALESCE(json_extract(t.state, '$.finishedAt'), t.created_at)";
 const historyLimit = 20;
+const tournamentViewer = "CROSS JOIN (SELECT ? AS account_id) AS viewer";
+const tournamentScope = `(viewer.account_id IS NULL OR t.owner_id = viewer.account_id OR EXISTS (
+  SELECT 1 FROM json_each(t.state, '$.teams') team, json_each(team.value, '$.players') member
+  WHERE json_extract(member.value, '$.id') = viewer.account_id
+) OR (t.phase = 'registration' AND EXISTS (
+  SELECT 1 FROM json_each(t.state, '$.invites') invite, json_each(invite.value, '$.players') member
+  WHERE json_extract(member.value, '$.id') = viewer.account_id
+)))`;
 
-export async function listTournaments(db, current = false) {
-  const {results} = await db.prepare(`SELECT id, title, phase, json_array_length(json_extract(state, '$.teams')) AS pairs
-    FROM tournaments WHERE phase <> 'cancelled' AND (? = 0 OR phase <> 'finished') ORDER BY created_at DESC LIMIT 30`)
-    .bind(Number(current)).all();
+export async function listTournaments(db, current = false, accountId = null) {
+  const {results} = await db.prepare(`SELECT t.id, t.title, t.phase, json_array_length(json_extract(t.state, '$.teams')) AS pairs
+    FROM tournaments t ${tournamentViewer}
+    WHERE t.phase <> 'cancelled' AND (? = 0 OR t.phase <> 'finished') AND ${tournamentScope}
+    ORDER BY t.created_at DESC LIMIT 30`).bind(accountId, Number(current)).all();
   return {tournaments:results};
 }
 
-export async function listTournamentHistory(db, after = null) {
+export async function listTournamentHistory(db, after = null, accountId = null) {
   // A match can end before any player goes back to its tournament bracket.
   const {results:pending} = await db.prepare(`SELECT t.* FROM tournaments t JOIN ranked_matches m
-    ON m.id = json_extract(t.state, '$.series[2].games[#-1].id')
-    WHERE t.phase = 'active' AND m.winner IS NOT NULL`).all();
+    ON m.id = json_extract(t.state, '$.series[2].games[#-1].id') ${tournamentViewer}
+    WHERE t.phase = 'active' AND m.winner IS NOT NULL AND ${tournamentScope}`).bind(accountId).all();
   for (const row of pending) await settle(db, row, JSON.parse(row.state));
 
-  const cursor = after ? await db.prepare(`SELECT ${historyDate} AS date FROM tournaments WHERE id = ? AND phase = 'finished'`)
-    .bind(after).first() : null;
+  const cursor = after ? await db.prepare(`SELECT ${historyDate} AS date FROM tournaments t ${tournamentViewer}
+    WHERE t.id = ? AND t.phase = 'finished' AND ${tournamentScope}`).bind(accountId, after).first() : null;
   if (after && !cursor) return error(404, "Страница истории не найдена.");
-  const {results} = await db.prepare(`SELECT id, title, created_at, state FROM tournaments
-    WHERE phase = 'finished' AND (? IS NULL OR (${historyDate}, id) < (?, ?))
-    ORDER BY ${historyDate} DESC, id DESC LIMIT ?`)
-    .bind(after, cursor?.date ?? null, after, historyLimit + 1).all();
+  const {results} = await db.prepare(`SELECT t.id, t.title, t.created_at, t.state FROM tournaments t ${tournamentViewer}
+    WHERE t.phase = 'finished' AND ${tournamentScope} AND (? IS NULL OR (${historyDate}, t.id) < (?, ?))
+    ORDER BY ${historyDate} DESC, t.id DESC LIMIT ?`)
+    .bind(accountId, after, cursor?.date ?? null, after, historyLimit + 1).all();
   const tournaments = results.slice(0, historyLimit).map(row => {
     const state = JSON.parse(row.state);
     const final = state.series.find(series => series.key === "final");
