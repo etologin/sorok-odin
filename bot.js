@@ -9,6 +9,7 @@ const TableBot = ((G, trained) => {
   const rankOf = G.deck.map(G.rank);
   const bitOf = rankOf.map(rank => 1 << (rank - 2));
   const fullSuit = (1 << 13) - 1;
+  const trainingRounds = new WeakMap();
   const cardCost = (card, trump) => rankOf[card] + (suitOf[card] === trump ? 12 : 0);
   const beats = (card, top, trump) => suitOf[card] === suitOf[top] ? card > top : suitOf[card] === trump;
 
@@ -80,6 +81,85 @@ const TableBot = ((G, trained) => {
     const pool = [];
     for (let card = 0; card < G.deck.length; card++) if (!seen.has(card)) pool.push(card);
     return {hand, voids, remaining, trick, pool, revealed};
+  }
+
+  function teamFeatures(table, cards = publicCards(table)) {
+    const features = new Int8Array(156);
+    for (const card of cards.hand) features[card] = 16;
+    for (let card = 0; card < G.deck.length; card++) {
+      if (!(cards.remaining[suitOf[card]] & bitOf[card])) features[52 + card] = 16;
+    }
+    const {turn} = table;
+    for (let rel = 0; rel < 4; rel++) {
+      const seat = (turn + rel) % 4, offset = 120 + 5 * rel;
+      for (let suit = 0; suit < 4; suit++) if (cards.voids[seat] & (1 << suit)) features[104 + rel * 4 + suit] = 16;
+      features[offset] = Math.max(-32, Math.min(48, Math.trunc(table.scores[seat] / 3)));
+      features[offset + 1] = table.bids[seat] ?? 0;
+      features[offset + 2] = table.tricks[seat];
+      const play = cards.trick.find(item => item.seat === seat);
+      if (play) {
+        features[offset + 3] = rankOf[play.card] - 1;
+        features[offset + 4] = (suitOf[play.card] + 1) * 4;
+      }
+    }
+    features[140 + (table.dealer - turn + 4) % 4] = 16;
+    if (table.trump !== null) features[144 + G.suits.indexOf(table.trump)] = 16;
+    if (cards.trick.length) features[148 + suitOf[cards.trick[0].card]] = 16;
+    features[152 + ["trump", "bid", "play"].indexOf(table.phase)] = 16;
+    features[155] = cards.trick.length * 4;
+    return features;
+  }
+
+  function teamValue(table, cards, network) {
+    const strength = network?.phaseStrength?.[table.phase] ?? network?.strength;
+    if (!strength || table.phase === "play" && table.hand.length <= 2) return () => 0;
+    const {weights} = network;
+    let offset = 0;
+    let inputs = Float32Array.from(teamFeatures(table, cards), value => value / 16);
+    for (const size of [128, 96, 64]) {
+      const outputs = new Float32Array(size);
+      for (let i = 0; i < size; i++) {
+        let value = weights[offset + inputs.length];
+        for (let j = 0; j < inputs.length; j++) value += inputs[j] * weights[offset + j];
+        outputs[i] = Math.max(0, value);
+        offset += inputs.length + 1;
+      }
+      inputs = outputs;
+    }
+    function probability(index) {
+      const start = offset + index * 65;
+      let value = weights[start + 64];
+      for (let j = 0; j < 64; j++) value += inputs[j] * weights[start + j];
+      return 1 / (1 + Math.exp(-value));
+    }
+    const scale = {trump:5, bid:22, play:14}[table.phase] * strength;
+    return action => scale * (probability(action) + .42 * probability(69 + action));
+  }
+
+  function observeTrick(trick, voids, remaining) {
+    if (!trick.length) return;
+    const lead = suitOf[idOf[trick[0].card]];
+    for (const play of trick) {
+      const card = idOf[play.card], suit = suitOf[card];
+      remaining[suit] &= ~bitOf[card];
+      if (suit !== lead) voids[play.seat] |= 1 << lead;
+    }
+  }
+
+  function trainingCards(table) {
+    // A round's public history only grows. Cache completed tricks, never a player's hand.
+    const played = table.played;
+    if (!played) return publicCards(table);
+    let snapshot = trainingRounds.get(played);
+    if (!snapshot) {
+      snapshot = {read:0, voids:[0, 0, 0, 0], remaining:[fullSuit, fullSuit, fullSuit, fullSuit]};
+      trainingRounds.set(played, snapshot);
+    }
+    while (snapshot.read < played.length) observeTrick(played[snapshot.read++], snapshot.voids, snapshot.remaining);
+    const voids = [...snapshot.voids], remaining = [...snapshot.remaining];
+    observeTrick(table.trick, voids, remaining);
+    return {hand:table.hand.map(card => idOf[card]), voids, remaining,
+      trick:table.trick.map(({seat, card}) => ({seat, card:idOf[card]}))};
   }
 
   // Each completion is built from the unseen deck and public failures to follow suit.
@@ -289,7 +369,7 @@ const TableBot = ((G, trained) => {
     };
   }
 
-  function chooseBid(table, cards, samples, bids, trump, model, evaluation) {
+  function chooseBid(table, cards, samples, bids, trump, model, evaluation, neural) {
     const {turn, hand} = table;
     const minimum = bids[turn], weights = model?.tricks;
     if (!samples.length) return minimum;
@@ -313,7 +393,7 @@ const TableBot = ((G, trained) => {
         total += scorers.get(key)(taken);
       }
       const overbid = Math.max(0, bid - Math.max(minimum, estimate + .5));
-      return total / samples.length - .18 * bid - (model?.bidWeight ?? 0) * overbid;
+      return total / samples.length - .18 * bid - (model?.bidWeight ?? 0) * overbid + neural(55 + bid);
     });
   }
 
@@ -331,6 +411,7 @@ const TableBot = ((G, trained) => {
     if (options.length === 1) return {type:phase, value:options[0]};
     const cards = publicCards(table);
     const samples = possibleDeals(table, cards, sampleLimit ?? (phase === "play" && hand.length > 8 ? 18 : 26));
+    const neural = teamValue(table, cards, model?.teamNetwork);
     const evaluation = model?.position && model.mix
       ? {...model, initial:Math.tanh(dot(positionFeatures(table.scores, turn % 2), model.position) / 2)} : null;
     if (phase === "trump") {
@@ -340,12 +421,12 @@ const TableBot = ((G, trained) => {
         return samples.reduce((sum, sample) => {
           const taken = simulate(table, cards, sample, G.suits.indexOf(suit), bids);
           return sum + taken[turn] + .6 * taken[friend];
-        }, strength + learned * Math.max(1, samples.length));
+        }, strength + (learned + neural(52 + G.suits.indexOf(suit))) * Math.max(1, samples.length));
       });
       return {type:phase, value};
     }
     if (phase === "bid") {
-      return {type:phase, value:chooseBid(table, cards, samples, bids, trumpId, model, evaluation)};
+      return {type:phase, value:chooseBid(table, cards, samples, bids, trumpId, model, evaluation, neural)};
     }
     if (!samples.length) {
       const safe = publicMove(table, cards, trumpId, bids);
@@ -360,7 +441,7 @@ const TableBot = ((G, trained) => {
       const result = hand.length <= 2 ? finishValue(table, cards, sample, trumpId, id, grade)
         : grade(simulate(table, cards, sample, trumpId, bids, id));
       return sum + weights[i] * result;
-    }, 0) / totalWeight - .012 * cardCost(idOf[card], trumpId));
+    }, 0) / totalWeight - .012 * cardCost(idOf[card], trumpId) + neural(idOf[card]));
     return {type:phase, value};
   }
   function trainingAction(table, weights, aggression, exploration) {
@@ -374,12 +455,13 @@ const TableBot = ((G, trained) => {
       return {type:phase, value};
     }
     const options = G.legal(hand, trick);
-    const value = options.length > 1 && Math.random() < exploration ? options[Math.floor(Math.random() * options.length)]
-      : publicMove(table, publicCards(table), G.suits.indexOf(trump), bids);
+    if (options.length === 1) return {type:phase, value:options[0]};
+    const value = Math.random() < exploration ? options[Math.floor(Math.random() * options.length)]
+      : publicMove(table, trainingCards(table), G.suits.indexOf(trump), bids);
     return {type:phase, value};
   }
 
-  return {choose, handFeatures, positionFeatures, trainingAction};
+  return {choose, handFeatures, positionFeatures, trainingAction, teamFeatures};
 })(typeof module === "undefined" ? FortyOne : require("./game.js"),
   typeof module === "undefined" ? globalThis.FortyOneBotModel : null);
 if (typeof module !== "undefined") module.exports = TableBot;

@@ -38,8 +38,10 @@ test("changing hidden cards does not change a bot's decision", () => {
     [other.hands[partner], other.hands[opponent]] = [other.hands[opponent], other.hands[partner]];
     assert.notDeepEqual(other.hands, game.hands);
     assert.equal(Object.hasOwn(view, "hands"), false);
+    const same = Game.view(other, other.turn);
+    assert.deepEqual(Bot.teamFeatures(view), Bot.teamFeatures(same));
     const decision = choose(view);
-    assert.deepEqual(decision, choose(Game.view(other, other.turn)));
+    assert.deepEqual(decision, choose(same));
     assert(Game.act(game, game.turn, decision));
   }
   check();
@@ -52,11 +54,11 @@ test("changing hidden cards does not change a bot's decision", () => {
 
 test("bidding accounts for the partner's score and bid with the same hand", () => {
   const view = {
-    hand:["c14", "c8", "c5", "c4", "h14", "h13", "h11", "h9", "h7", "s6", "d10", "d5", "d4"],
+    hand:["c13", "c4", "h9", "h4", "s13", "s8", "s5", "s2", "d14", "d13", "d11", "d4", "d2"],
     turn:0, dealer:0, phase:"bid", trump:"h", counts:[13, 13, 13, 13],
     played:[], trick:[], tricks:[0, 0, 0, 0], bids:[null, 3, 3, 3], scores:[0, 4, 39, 5]
   };
-  assert.equal(choose(view).value, 4);
-  assert.equal(choose({...view, scores:[0, 4, 10, 5]}).value, 5);
-  assert.equal(choose({...view, bids:[null, 3, 6, 3]}).value, 5);
+  assert.equal(choose(view).value, 2);
+  assert.equal(choose({...view, scores:[0, 4, 10, 5]}).value, 3);
+  assert.equal(choose({...view, bids:[null, 3, 6, 3]}).value, 3);
 });
