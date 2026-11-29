@@ -14,6 +14,12 @@ const RoomAccounts = (() => {
     } catch {}
   }
 
+  function clearSession(session) {
+    if (token !== session) return;
+    save(null);
+    profile = null;
+  }
+
   async function call(path, body, authenticated = true, options = {}) {
     if (!service) throw new Error("Аккаунты пока недоступны.");
     const headers = {};
@@ -47,7 +53,7 @@ const RoomAccounts = (() => {
       const {profile:current} = await call("/me");
       if (token === session && revision === profileRevision) profile = current;
     } catch (error) {
-      if (error.status === 401 && token === session) {save(null); profile = null;}
+      if (error.status === 401) clearSession(session);
       else throw error;
     }
     return profile;
@@ -98,8 +104,16 @@ const RoomAccounts = (() => {
     },
     removeSticker(id) {return call("/stickers/" + id, undefined, true, {method:"DELETE"});},
     async tables() {return (await call("/tables?server=1", undefined, false)).tables;},
-    room(room, body, keepalive = false) {
-      return call("/rooms/" + room, body, ["create", "join", "account"].includes(body.kind), {keepalive});
+    async room(room, body, keepalive = false) {
+      const path = "/rooms/" + room;
+      const authenticated = ["create", "join", "account"].includes(body.kind);
+      const session = token;
+      try {return await call(path, body, authenticated, {keepalive});}
+      catch (error) {
+        if (!authenticated || !session || error.status !== 401) throw error;
+        clearSession(session);
+        return call(path, body, authenticated, {keepalive});
+      }
     },
     async table(room) {return (await call("/tables/" + room, undefined, false)).table;},
     publishTable(body) {return call("/tables", body, false, {keepalive:true});},
