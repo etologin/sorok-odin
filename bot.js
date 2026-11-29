@@ -53,6 +53,20 @@ const TableBot = (G => {
     return Math.max(0, Math.min(13, dot(handFeatures(hand, trump), weights)));
   }
 
+  function bidBucket(minimum, strength) {
+    // Group by the mandatory bid (2, 3, 4, 5+) and the estimated tricks (0–9).
+    return Math.min(3, minimum - 2) * 10 + Math.min(9, Math.round(strength));
+  }
+
+  function forecastBid(policy, minimum, strength) {
+    const distribution = policy?.[bidBucket(minimum, strength)];
+    const prior = Math.max(minimum, Math.min(13, Math.floor(strength + .25)));
+    if (!distribution?.length || Math.random() < .18) return prior;
+    const quantile = Math.random();
+    const offset = distribution.findIndex(probability => quantile < probability);
+    return offset === -1 ? prior : Math.min(13, minimum + offset);
+  }
+
   function best(options, score) {
     let candidate = options[0], highest = score(candidate);
     for (const option of options.slice(1)) {
@@ -369,20 +383,39 @@ const TableBot = (G => {
     };
   }
 
+  function redealCost(table, bids, bid) {
+    const {turn, scores} = table;
+    const ours = turn % 2, theirs = 1 - ours;
+    const points = bids.map((value, seat) => G.value(seat === turn ? bid : value));
+    if (points.reduce((a, b) => a + b, 0) < 11) return 0;
+    const projected = scores.map((score, seat) => score + points[seat]);
+    if (G.matchWinner(projected) === ours) return 0;
+    if (points[ours] + points[ours + 2] <= points[theirs] + points[theirs + 2]) return Infinity;
+    const toWin = team => Math.max(0, 41 - Math.max(scores[team], scores[team + 2]))
+      + Math.max(0, 1 - Math.min(scores[team], scores[team + 2]));
+    // A safe redeal is more valuable with a big lead, except when this deal can finish the match.
+    return Math.min(3, Math.max(0, toWin(theirs) - toWin(ours)) / 10);
+  }
+
   function chooseBid(table, cards, samples, bids, trump, model, evaluation, neural) {
     const {turn, hand} = table;
     const minimum = bids[turn], weights = model?.tricks;
     if (!samples.length) return minimum;
+    const lastToBid = table.bids.every((bid, seat) => seat === turn || bid !== null);
+    const canRedeal = (!model || model.protectRedeal) && lastToBid
+      && bids.reduce((sum, bid) => sum + G.value(bid), 0) < 11;
     const estimate = weights ? expectedTricks(hand, table.trump, weights) : 4;
     const maximum = Math.min(13, Math.max(minimum, Math.ceil(estimate + 2)));
     const opening = next(table.dealer);
     const forecasts = samples.map(sample => bids.map((bid, seat) => {
       if (seat === turn || table.bids[seat] !== null || !weights) return bid;
       const estimate = expectedTricks(sample[seat].map(id => G.deck[id]), table.trump, weights);
-      return Math.max(bid, Math.min(13, Math.floor(estimate + .25)));
+      return forecastBid(model.bidPolicy, bid, estimate);
     }));
     const scorers = new Map();
     return best(Array.from({length:maximum - minimum + 1}, (_, i) => minimum + i), bid => {
+      const risk = canRedeal ? redealCost(table, bids, bid) : 0;
+      if (risk === Infinity) return -Infinity;
       let total = 0;
       for (let i = 0; i < samples.length; i++) {
         const proposed = forecasts[i].map((forecast, seat) => seat === turn ? bid : forecast);
@@ -393,7 +426,7 @@ const TableBot = (G => {
         total += scorers.get(key)(taken);
       }
       const overbid = Math.max(0, bid - Math.max(minimum, estimate + .5));
-      return total / samples.length - .18 * bid - (model?.bidWeight ?? 0) * overbid + neural(55 + bid);
+      return total / samples.length - .18 * bid - (model?.bidWeight ?? 0) * overbid + neural(55 + bid) - risk;
     });
   }
 
@@ -473,6 +506,6 @@ const TableBot = (G => {
     return {type:phase, value};
   }
 
-  return {choose, handFeatures, positionFeatures, trainingAction, teamFeatures, loadLocalModel};
+  return {choose, handFeatures, positionFeatures, trainingAction, teamFeatures, loadLocalModel, bidBucket};
 })(typeof module === "undefined" ? FortyOne : require("./game.js"));
 if (typeof module !== "undefined") module.exports = TableBot;

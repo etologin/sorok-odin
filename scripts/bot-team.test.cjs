@@ -62,3 +62,41 @@ test("bidding accounts for the partner's score and bid with the same hand", () =
   assert.equal(choose({...view, scores:[0, 4, 10, 5]}).value, 3);
   assert.equal(choose({...view, bids:[null, 3, 6, 3]}).value, 3);
 });
+
+test("the last bidder preserves a redeal when opening gives the opponents the better stakes", () => {
+  const view = {
+    hand:["c13", "c4", "h9", "h4", "s13", "s8", "s5", "s2", "d14", "d13", "d11", "d4", "d2"],
+    turn:3, dealer:3, phase:"bid", trump:"h", counts:[13, 13, 13, 13],
+    played:[], trick:[], tricks:[0, 0, 0, 0], bids:[4, 2, 2, null], scores:[6, 24, 8, 29]
+  };
+  assert.equal(choose(view).value, 2);
+  assert.equal(choose({...view, scores:[0, 0, 0, 0]}).value, 2);
+});
+
+test("a strong hand can open the deal when the pair can finish the match", () => {
+  const view = {
+    hand:["h14", "h13", "h12", "h10", "h8", "c14", "c5", "c3", "s14", "s5", "s3", "d14", "d4"],
+    turn:3, dealer:3, phase:"bid", trump:"h", counts:[13, 13, 13, 13],
+    played:[], trick:[], tricks:[0, 0, 0, 0], bids:[3, 2, 2, null], scores:[10, 12, 10, 37]
+  };
+  const {value} = choose(view);
+  assert(value >= 4);
+  assert.equal(Game.matchWinner([13, 14, 12, 37 + Game.value(value)]), 1);
+});
+
+test("the bot takes a decisive trick to stop an opponent reaching 41", () => {
+  const hand = ["s14", "s7"], trick = ["s12", "s5", "s9"].map((card, seat) => ({card, seat}));
+  const unused = new Set([...hand, ...trick.map(item => item.card), "s2", "s3", "s4"]);
+  const played = [], leftovers = [];
+  for (const suit of Game.suits) {
+    const cards = Game.deck.filter(card => Game.suit(card) === suit && !unused.has(card));
+    while (cards.length >= 4) played.push(cards.splice(0, 4).map((card, seat) => ({card, seat})));
+    leftovers.push(...cards);
+  }
+  played.push(leftovers.map((card, seat) => ({card, seat})));
+  const view = {
+    hand, trick, played, turn:3, dealer:0, phase:"play", trump:"h", counts:[1, 1, 1, 2],
+    tricks:[5, 2, 2, 2], bids:[6, 2, 2, 2], scores:[35, 10, 12, 19]
+  };
+  assert.deepEqual(choose(view), {type:"play", value:"s14"});
+});

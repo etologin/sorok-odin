@@ -185,6 +185,46 @@ function runWorker(data) {
   });
 }
 
+function observeBids({indices, seed, model, sampleLimit}) {
+  const counts = Array.from({length:40}, () => Array(12).fill(0));
+  let rounds = 0, finished = 0, guesses = 0, bids = 0, pairContracts = 0;
+  for (const index of indices) {
+    const agents = seats.map(() => view => {
+      const action = B.choose(view, {model, sampleLimit});
+      if (view.phase === "bid") {
+        const minimum = G.minBid(view.scores[view.turn]);
+        const strength = Math.max(0, Math.min(13, dot(B.handFeatures(view.hand, view.trump), model.tricks)));
+        counts[B.bidBucket(minimum, strength)][action.value - minimum]++;
+        guesses += action.value === Math.max(minimum, Math.min(13, Math.floor(strength + .25)));
+        bids++;
+      }
+      return action;
+    });
+    const result = play((seed + Math.imul(index, 0x9E3779B1)) >>> 0, agents, null, true);
+    finished += result.winner !== null;
+    rounds += result.rounds;
+    pairContracts += result.pairContracts[0] + result.pairContracts[1];
+  }
+  return {counts, finished, rounds, bids, guesses, pairContracts};
+}
+
+async function learnBids(games, seed, workerCount, sampleLimit, model) {
+  const groups = Array.from({length:Math.min(workerCount, games)}, () => []);
+  for (let i = 0; i < games; i++) groups[i % groups.length].push(i);
+  const parts = await Promise.all(groups.map(indices => runWorker({mode:"learn-bids", indices, seed, model, sampleLimit})));
+  const training = Object.fromEntries(["finished", "rounds", "bids", "guesses", "pairContracts"].map(key =>
+    [key, parts.reduce((total, part) => total + part[key], 0)]));
+  const bidPolicy = parts[0].counts.map((row, i) => {
+    const counts = row.map((_, offset) => parts.reduce((total, part) => total + part.counts[i][offset], 0));
+    const total = counts.reduce((sum, count) => sum + count, 0);
+    if (total < 18) return [];
+    let sum = 0;
+    return counts.slice(0, counts.findLastIndex(Boolean) + 1).map(count => (sum += count) / total);
+  });
+  console.log(JSON.stringify({seed, ...training}));
+  return {...model, bidPolicy, protectRedeal:true, bidPolicyTraining:{seed, ...training}};
+}
+
 async function continueTraining(games, seed, workers, model) {
   const allTricks = trickRegression(model.tricks.length), positions = [];
   const fitRandom = random(seed ^ 0x31AEC01C);
@@ -252,13 +292,13 @@ function readModel(file) {
   const path = require.resolve(resolve(file));
   delete require.cache[path];
   require(path);
-  return globalThis.FortyOneBotModel;
+  return structuredClone(globalThis.FortyOneBotModel);
 }
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   const current = join(__dirname, "../bot-model.js");
-  if (command === "continue" || command === "head-to-head") {
+  if (["continue", "head-to-head", "learn-bids"].includes(command)) {
     const [candidate, reference, count, startingSeed, workerCount, limit] = args;
     const games = Number(count ?? (command === "continue" ? 100000 : 500));
     const seed = Number(startingSeed ?? (command === "continue" ? 51892094 : 290817509));
@@ -267,9 +307,11 @@ async function main() {
     if (!candidate || ![games, workers, samples].every(n => Number.isSafeInteger(n) && n > 0)
         || !Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff) throw new Error("Проверь путь к модели и параметры запуска.");
     const baseline = readModel(reference || current);
-    if (command === "continue") {
+    if (command !== "head-to-head") {
       if (resolve(candidate) === resolve(reference || current)) throw new Error("Укажи отдельный файл для новой модели.");
-      writeModel(resolve(candidate), await continueTraining(games, seed, workers, baseline));
+      const trained = command === "learn-bids" ? await learnBids(games, seed, workers, samples, baseline)
+        : await continueTraining(games, seed, workers, baseline);
+      writeModel(resolve(candidate), trained);
     } else await compare(games, seed, workers, samples, readModel(candidate), baseline);
     return;
   }
@@ -296,8 +338,12 @@ async function main() {
   } else {
     console.log("node scripts/train-bots.cjs train [games] [seed]\nnode scripts/train-bots.cjs compare [pairs] [seed] [workers] [sampleLimit] [mix] [trumpWeight] [bidWeight]");
     console.log("node scripts/train-bots.cjs continue <candidate> <reference> [games] [seed] [workers]\nnode scripts/train-bots.cjs head-to-head <candidate> <reference> [pairs] [seed] [workers] [sampleLimit]");
+    console.log("node scripts/train-bots.cjs learn-bids <candidate> <reference> [games] [seed] [workers] [sampleLimit]");
   }
 }
 
-if (!isMainThread) parentPort.postMessage(workerData.mode === "continue" ? trainPart(workerData) : comparePart(workerData));
+if (!isMainThread) {
+  const task = workerData.mode === "continue" ? trainPart : workerData.mode === "learn-bids" ? observeBids : comparePart;
+  parentPort.postMessage(task(workerData));
+}
 else main().catch(error => {console.error(error);process.exitCode = 1;});
