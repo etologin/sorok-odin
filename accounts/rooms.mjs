@@ -9,7 +9,7 @@ const presence = 40_000, sleepGrace = 12_000, heartbeat = 12_000;
 const avatars = new Set(["fox", "panda", "owl", "frog", "tiger", "bear", "octopus", "cat"]);
 const stickers = new Map([["trump", "Козырь!"], ["nice", "Хороший ход!"], ["take", "Забираю!"], ["again", "Реванш?"]]);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const error = (status, message) => Response.json({error:message}, {status});
+const error = (status, message, code) => Response.json({error:message, code}, {status});
 const read = (db, code) => db.prepare("SELECT * FROM server_rooms WHERE room = ?").bind(code).first();
 const nameOf = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
 const live = (member, now) => Boolean(member && !member.sleep && !member.left && now - member.seen < presence);
@@ -102,9 +102,11 @@ async function write(db, row, state, now, ranked) {
 
 export async function serveRoom(db, code, body, key, account) {
   const {kind} = body;
+  const marker = typeof body.presence === "string" && uuid.test(body.presence) ? body.presence : null;
   if (account) account = await db.prepare("SELECT id, login, display_name AS name, avatar FROM accounts WHERE id = ?").bind(account.id).first();
   if (kind === "create") {
     const now = Date.now(), member = memberOf(body, account, now);
+    if (marker) member.presence = marker;
     const data = {owner:key, seats:[key,null,null,null], members:{[key]:member}, seating:"random", bots:true,
       revision:0, due:0, chat:[], game:null, match:null, reseating:false, swap:null, preview:null};
     if (body.startWithBots === true) {
@@ -145,16 +147,21 @@ export async function serveRoom(db, code, body, key, account) {
       return {closed:true};
     }
     if (kind === "sleep") {
+      if ((marker && member.presence !== marker) || member.sleep) return {ok:true};
       member.sleep = true;
       member.seen = now;
       if (await write(db, row, state, now)) return {ok:true};
       continue;
     }
-    if (member.sleep || now - member.seen >= heartbeat || kind !== "sync") {
+    const changedPresence = marker && marker !== member.presence;
+    const dormant = marker && member.sleep && !changedPresence && kind !== "join";
+    if (!dormant && (changedPresence || member.sleep || now - member.seen >= heartbeat || kind !== "sync")) {
       member.seen = now;
       member.sleep = false;
+      if (marker) member.presence = marker;
       dirty = true;
     }
+    dirty ||= kind !== "sync";
     const player = state.seats.indexOf(key);
     const manager = canManage(state, key, now);
     const game = state.game;
@@ -174,8 +181,10 @@ export async function serveRoom(db, code, body, key, account) {
         ranked = state.seats.map(id => state.members[id].account);
       } else state.game = Game.startDice();
       touch(state, now);
-    } else if (kind === "action" && player >= 0 && game && body.revision === state.revision) {
-      if (!move(state, player, body.action, now)) rejected = "Ход уже изменился или эта карта недоступна.";
+    } else if (kind === "action" && player >= 0 && game) {
+      if (body.revision !== state.revision || !move(state, player, body.action, now)) {
+        rejected = "Ход уже изменился или эта карта недоступна.";
+      }
     } else if (kind === "pause-game" && player >= 0 && game && Boolean(game.pause) !== body.paused) {
       if (body.paused === true) game.pause = {seat:player, name:member.name, players:state.seats.map((_, i) => label(state, i))};
       else if (body.paused === false && (manager || game.pause?.seat === player)) game.pause = null;
@@ -247,5 +256,5 @@ export async function serveRoom(db, code, body, key, account) {
     if (kind !== "action" || rejected) dirty = tick(state, now) || dirty;
     if (!dirty || await write(db, row, state, now, ranked)) return {...view(state, key, now), notice:rejected};
   }
-  return error(409, "Стол обновился. Попробуй ещё раз.");
+  return error(409, "Стол обновляется. Восстанавливаем подключение…", "room-busy");
 }

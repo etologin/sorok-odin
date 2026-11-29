@@ -378,30 +378,78 @@ const RoomNetwork = (() => {
   }
 
   function voicePeer(events) {
-    let peer, retry, stopped = false;
-    function recover(current) {
-      if (stopped || retry || peer !== current) return;
-      retry = setTimeout(() => {
-        retry = null;
-        if (stopped || peer !== current) return;
-        if (current.destroyed) open();
-        else if (current.disconnected) current.reconnect();
-      }, 1900);
+    let peer, retry, deadline, opening = false, stopped = false, restart = false, failures = 0;
+    const available = () => !stopped && !document.hidden && navigator.onLine !== false;
+    const signallingErrors = new Set(["network", "server-error", "socket-error", "socket-closed", "disconnected"]);
+    function recover(current, replace = false) {
+      if (stopped || peer !== current) return;
+      restart ||= replace;
+      if (!available() || retry) return;
+      retry = setTimeout(wake, Math.min(8000, 1600 * 2 ** failures));
+      failures = Math.min(failures + 1, 3);
+    }
+    function watchOpening(current) {
+      clearTimeout(deadline);
+      deadline = setTimeout(() => {if (!current.open) recover(current, true);}, dialTimeout);
     }
     async function open() {
-      await prepareIce();
-      if (stopped) return;
-      const current = peer = makePeer();
-      current.on("open", () => {if (!stopped && peer === current) events.ready();});
-      current.on("call", call => {if (stopped || peer !== current) call.close(); else events.call(call);});
-      current.on("disconnected", () => recover(current));
-      current.on("close", () => recover(current));
+      if (opening || !available()) return;
+      opening = true;
+      try {
+        await prepareIce();
+        if (!available()) return;
+        const current = peer = makePeer();
+        watchOpening(current);
+        current.on("open", () => {
+          if (stopped || peer !== current) return;
+          clearTimeout(deadline);
+          clearTimeout(retry);
+          retry = null;
+          restart = false;
+          failures = 0;
+          events.ready();
+        });
+        current.on("call", call => {if (stopped || peer !== current) call.close(); else events.call(call);});
+        current.on("error", error => {if (signallingErrors.has(error.type) || !current.open) recover(current, true);});
+        current.on("disconnected", () => recover(current));
+        current.on("close", () => recover(current, true));
+      } catch {
+        recover(peer, true);
+      } finally {
+        opening = false;
+      }
     }
-    open().catch(() => {});
+    function wake() {
+      clearTimeout(retry);
+      retry = null;
+      if (!available() || opening) return;
+      if (!peer || peer.destroyed || restart) {
+        clearTimeout(deadline);
+        const previous = peer;
+        peer = null;
+        restart = false;
+        previous?.destroy();
+        open();
+      } else if (peer.disconnected) {
+        try {peer.reconnect(); watchOpening(peer);} catch {recover(peer, true);}
+      }
+    }
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", wake);
+    const refresh = relayEndpoint ? setInterval(() => {if (available()) prepareIce();}, 60000) : null;
+    wake();
     return {
       get id() {return peer?.open ? peer.id : null;},
       call: (id, stream) => peer?.open ? peer.call(id, stream) : null,
-      stop() {stopped = true; clearTimeout(retry); peer?.destroy();}
+      stop() {
+        stopped = true;
+        clearTimeout(retry);
+        clearTimeout(deadline);
+        clearInterval(refresh);
+        window.removeEventListener("online", wake);
+        document.removeEventListener("visibilitychange", wake);
+        peer?.destroy();
+      }
     };
   }
 

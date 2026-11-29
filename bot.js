@@ -1,5 +1,5 @@
 "use strict";
-const TableBot = ((G, trained) => {
+const TableBot = (G => {
   const seats = [0, 1, 2, 3];
   const next = seat => (seat + 1) % 4;
   const partner = seat => (seat + 2) % 4;
@@ -397,7 +397,19 @@ const TableBot = ((G, trained) => {
     });
   }
 
-  function choose(table, {model = trained, sampleLimit} = {}) {
+  let modelRequested = false;
+  function loadLocalModel() {
+    if (modelRequested || globalThis.FortyOneBotModel || typeof document === "undefined") return;
+    const src = document.querySelector('meta[name="local-bot-model"]')?.content;
+    if (!src) return;
+    modelRequested = true;
+    const script = document.createElement("script");
+    script.src = src;
+    script.onerror = () => {modelRequested = false; script.remove();};
+    document.head.append(script);
+  }
+
+  function choose(table, {model = typeof module === "undefined" ? globalThis.FortyOneBotModel : null, sampleLimit} = {}) {
     const {hand, turn, phase, trump, trick} = table;
     if (phase === "roll") return {type:phase};
     const bids = table.bids.map((bid, i) => bid ?? G.minBid(table.scores[i]));
@@ -461,7 +473,6 @@ const TableBot = ((G, trained) => {
     return {type:phase, value};
   }
 
-  return {choose, handFeatures, positionFeatures, trainingAction, teamFeatures};
-})(typeof module === "undefined" ? FortyOne : require("./game.js"),
-  typeof module === "undefined" ? globalThis.FortyOneBotModel : null);
+  return {choose, handFeatures, positionFeatures, trainingAction, teamFeatures, loadLocalModel};
+})(typeof module === "undefined" ? FortyOne : require("./game.js"));
 if (typeof module !== "undefined") module.exports = TableBot;

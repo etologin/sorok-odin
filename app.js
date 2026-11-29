@@ -379,17 +379,29 @@
     paint();
   }
   const sessionKey = "41-room-v2";
+  const nativeRoomKey = /\bSorokOdinAndroid\//.test(navigator.userAgent) ? "41-native-room-v1" : null;
   const invitation = new URLSearchParams(location.search).get("room") || "";
   const validCode = code => /^\d{6}$/.test(code);
   const validToken = token => typeof token === "string" && /^[a-f0-9-]{36}$/.test(token);
   function saveSession(data) {
-    try {sessionStorage.setItem(sessionKey, JSON.stringify(data));} catch {}
+    const serialized = JSON.stringify(data);
+    try {sessionStorage.setItem(sessionKey, serialized);} catch {}
+    if (nativeRoomKey) try {
+      if (data.mode !== "server" && data.mode !== "tournament") localStorage.removeItem(nativeRoomKey);
+      else if (localStorage.getItem(nativeRoomKey) !== serialized) localStorage.setItem(nativeRoomKey, serialized);
+    } catch {}
   }
   function readSession() {
-    try {return JSON.parse(sessionStorage.getItem(sessionKey));} catch {return null;}
+    try {
+      const data = JSON.parse(sessionStorage.getItem(sessionKey));
+      if (data) return data;
+    } catch {}
+    if (nativeRoomKey) try {return JSON.parse(localStorage.getItem(nativeRoomKey));} catch {}
+    return null;
   }
   function forgetSession() {
     try {sessionStorage.removeItem(sessionKey);} catch {}
+    if (nativeRoomKey) try {localStorage.removeItem(nativeRoomKey);} catch {}
   }
   function viewerId(code, previous) {
     const key = "41-viewer-" + code;
@@ -629,9 +641,10 @@
         }
         updateChat();
       },
-      status(message) {
-        if (message === networkStatus) return;
+      status(message, reconnecting = false) {
+        if (message === networkStatus && reconnecting === waitingForState) return;
         networkStatus = message;
+        waitingForState = reconnecting;
         painted = "";
         if (state) render();
         else if (serverInfo) lobby();
@@ -1443,7 +1456,7 @@
       ${A.enabled ? '<div class="rank-lobby" id="rankLobby"></div>' : ""}
       <div class="actions">${roomButtons()}${button("leave","Выйти из комнаты","quiet")}</div>${voicePanel()}</div></section>`;
     on("start", start); on("leave", leave);
-    if ($("start")) $("start").disabled = !botsEnabled && !players.every(Boolean);
+    if ($("start")) $("start").disabled = waitingForState || !botsEnabled && !players.every(Boolean);
     if ($("seating")) $("seating").onchange = event => {
       if (network?.cloud) network.send({kind:"settings", seating:event.target.value});
       else {seating = event.target.value; seatSwap = null; broadcast();}
@@ -1573,6 +1586,7 @@
     }
     const scheduled = game, scheduledRevision = revision;
     const bot = (mode === "solo" || botsEnabled) && vacantSeat(game.turn, game);
+    if (bot) TableBot.loadLocalModel();
     const delayUntil = bot ? awayUntil[game.turn] || 0 : 0;
     if (timer?.game === scheduled && timer.revision === revision && timer.bot === bot && timer.delayUntil === delayUntil) return;
     clearTimeout(timer?.id);

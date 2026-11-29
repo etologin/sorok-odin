@@ -37,6 +37,7 @@ const RoomAccounts = (() => {
       if (response.ok && payload) return payload;
       const error = new Error(payload?.error || "Сервис аккаунтов временно недоступен.");
       error.status = response.status;
+      error.code = payload?.code;
       throw error;
     } catch (error) {
       if (error.status) throw error;

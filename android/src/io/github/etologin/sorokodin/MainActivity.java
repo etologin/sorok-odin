@@ -8,9 +8,14 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.WindowInsets;
 import android.webkit.PermissionRequest;
@@ -18,6 +23,7 @@ import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -38,10 +44,40 @@ public final class MainActivity extends Activity {
     private LinearLayout offline;
     private PermissionRequest pendingMicrophone;
     private ValueCallback<Uri[]> pendingAvatar;
+    private ConnectivityManager connectivity;
+    private Network currentNetwork;
+    private boolean registered, resumed, loading, loadFailed;
+    private int loadFailures;
+    private String pageAddress = GAME;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable retryPage = this::retryFailedPage;
+    private final Runnable pageDeadline = () -> {
+        if (loading && gameView != null) failPage(true);
+    };
+
+    private final ConnectivityManager.NetworkCallback connection = new ConnectivityManager.NetworkCallback() {
+        @Override
+        public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+            if (!resumed || !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return;
+            boolean changed = !network.equals(currentNetwork);
+            currentNetwork = network;
+            if (loadFailed) scheduleRetry(350);
+            else if (changed && gameView != null && gameView.getUrl() != null
+                    && isGameAddress(Uri.parse(gameView.getUrl()))) {
+                gameView.evaluateJavascript("window.dispatchEvent(new Event('online'))", null);
+            }
+        }
+
+        @Override
+        public void onLost(Network network) {
+            if (network.equals(currentNetwork)) currentNetwork = null;
+        }
+    };
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        connectivity = getSystemService(ConnectivityManager.class);
         setOrientation(getPreferences(MODE_PRIVATE).getString("orientation", "auto"));
         root = new FrameLayout(this);
         root.setBackgroundColor(FELT);
@@ -132,18 +168,42 @@ public final class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (view != gameView) return;
+                if (isGameAddress(Uri.parse(url))) pageAddress = url;
+                loading = true;
+                loadFailed = false;
+                main.removeCallbacks(retryPage);
+                startDeadline();
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (view != gameView || loadFailed || !isGameAddress(Uri.parse(url))) return;
+                loading = false;
+                loadFailures = 0;
+                main.removeCallbacks(pageDeadline);
+                hideOffline();
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) showOffline();
+                if (view == gameView && request.isForMainFrame()) failPage(false);
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
+                if (view == gameView && request.isForMainFrame()) failPage(false);
             }
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 pendingMicrophone = null;
                 pendingAvatar = null;
-                if (offline != null) {
-                    root.removeView(offline);
-                    offline = null;
-                }
+                main.removeCallbacks(retryPage);
+                main.removeCallbacks(pageDeadline);
+                loading = loadFailed = false;
+                hideOffline();
                 root.removeView(view);
                 view.destroy();
                 attachGame(null);
@@ -211,14 +271,47 @@ public final class MainActivity extends Activity {
         message.setTextSize(20);
         Button retry = new Button(this);
         retry.setText("Попробовать снова");
-        retry.setOnClickListener(view -> {
-            root.removeView(offline);
-            offline = null;
-            gameView.loadUrl(GAME);
-        });
+        retry.setOnClickListener(view -> retryFailedPage());
         offline.addView(message);
         offline.addView(retry);
         root.addView(offline, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void hideOffline() {
+        if (offline == null) return;
+        root.removeView(offline);
+        offline = null;
+    }
+
+    private void startDeadline() {
+        main.removeCallbacks(pageDeadline);
+        if (resumed && loading) main.postDelayed(pageDeadline, 20000);
+    }
+
+    private void failPage(boolean stopLoading) {
+        if (loadFailed) return;
+        loadFailed = true;
+        loading = false;
+        main.removeCallbacks(pageDeadline);
+        if (stopLoading) gameView.stopLoading();
+        showOffline();
+        scheduleRetry(Math.min(30000, 2000L << Math.min(loadFailures++, 4)));
+    }
+
+    private void scheduleRetry(long delay) {
+        main.removeCallbacks(retryPage);
+        if (resumed && loadFailed && (connectivity == null || connectivity.getActiveNetwork() != null)) {
+            main.postDelayed(retryPage, delay);
+        }
+    }
+
+    private void retryFailedPage() {
+        if (!resumed || !loadFailed || gameView == null) return;
+        main.removeCallbacks(retryPage);
+        loadFailed = false;
+        loading = true;
+        startDeadline();
+        gameView.loadUrl(pageAddress);
     }
 
     @Override
@@ -229,6 +322,14 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        resumed = false;
+        main.removeCallbacks(retryPage);
+        main.removeCallbacks(pageDeadline);
+        if (registered) {
+            connectivity.unregisterNetworkCallback(connection);
+            registered = false;
+        }
+        currentNetwork = null;
         gameView.onPause();
         super.onPause();
     }
@@ -236,7 +337,14 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         gameView.onResume();
+        if (connectivity != null) {
+            connectivity.registerDefaultNetworkCallback(connection, main);
+            registered = true;
+        }
+        if (loadFailed) scheduleRetry(350);
+        else startDeadline();
     }
 
     @Override

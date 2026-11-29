@@ -176,6 +176,7 @@ const RoomVoice = (() => {
     }
     document.addEventListener("click", resumeAudio);
     document.addEventListener("visibilitychange", () => {if (!document.hidden) resumeAudio();});
+    window.addEventListener("online", () => {resumeAudio(); reconcile();});
 
     function releaseMic() {
       wantsMic = false;
