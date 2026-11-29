@@ -97,16 +97,20 @@ test("voice creates a new signaling peer after the first socket fails", async ()
   } finally {audio.stop();}
 });
 
-test("the room ignores a delayed sleep after the same player returns", async () => {
+function roomDatabase() {
   const db = new DatabaseSync(":memory:");
   db.exec(source("accounts/schema.sql"));
-  const {serveRoom} = await import("../accounts/rooms.mjs");
-  const database = {prepare(sql) {
+  return {close:() => db.close(), prepare(sql) {
     return {bind(...args) {
       const query = db.prepare(sql);
       return {first:() => query.get(...args), run:() => ({meta:query.run(...args)})};
     }};
   }};
+}
+
+test("the room ignores a delayed sleep after the same player returns", async () => {
+  const {serveRoom} = await import("../accounts/rooms.mjs");
+  const database = roomDatabase();
   const oldMarker = crypto.randomUUID(), newMarker = crypto.randomUUID();
   const call = (kind, key, presence, extra = {}) => serveRoom(database, "112233", {kind, presence, ...extra}, key, null);
   try {
@@ -118,5 +122,47 @@ test("the room ignores a delayed sleep after the same player returns", async () 
     assert.equal((await call("sync", "owner", newMarker)).online[0], true);
     await call("sleep", "owner", oldMarker);
     assert.equal((await call("sync", "watcher")).online[0], true);
-  } finally {db.close();}
+  } finally {database.close();}
+});
+
+test("another player can join while the host is away and bots never play the host's turn", async t => {
+  const {serveRoom} = await import("../accounts/rooms.mjs");
+  const database = roomDatabase();
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const host = crypto.randomUUID(), guest = crypto.randomUUID();
+  const call = (kind, key, presence, extra = {}) => serveRoom(database, "334455", {kind, presence, ...extra}, key, null);
+  try {
+    await call("create", "owner", host, {name:"Host", startWithBots:true});
+    await call("sleep", "owner", host);
+    now += 41000;
+    let view = await call("join", "guest", guest);
+    assert.equal(view.manages, true);
+    assert.equal(view.online[view.hostSeat], false);
+    assert.equal(view.players[view.hostSeat], "Host");
+    assert.equal(view.seat, 1);
+    assert.deepEqual(view.bots, [2, 3]);
+
+    const audience = await call("join", "spectator", crypto.randomUUID(), {watch:true});
+    assert.equal(audience.seat, null);
+    assert.equal(audience.state.phase, "roll");
+    for (let remaining = 3; remaining > 0 && view.state.turn !== view.hostSeat; remaining--) {
+      now += 1500;
+      view = view.state.turn === view.seat
+        ? await call("action", "guest", guest, {revision:view.revision, action:{type:"roll"}})
+        : await call("sync", "guest", guest);
+    }
+    assert.equal(view.state.turn, view.hostSeat);
+    now += 120000;
+    const waiting = await call("sync", "guest", guest);
+    assert.equal(waiting.revision, view.revision);
+    assert.equal(waiting.state.dice.rolls[view.hostSeat], null);
+
+    const returned = crypto.randomUUID();
+    view = await call("sync", "owner", returned);
+    assert.equal(view.seat, view.hostSeat);
+    assert.equal(view.online[view.hostSeat], true);
+    const rolled = await call("action", "owner", returned, {revision:view.revision, action:{type:"roll"}});
+    assert.equal(rolled.state.dice.rolls[view.hostSeat].length, 2);
+  } finally {database.close();}
 });

@@ -1748,7 +1748,7 @@
       else if (mode !== "guest") choices = button("advance", g.phase === "over" ? (mode === "host" ? "К рассадке" : "Новая партия") : "Следующая раздача");
       else detail += " Продолжает ведущий.";
     }
-    if (playingPhase(g) && ranked && serverInfo?.online[g.turn] === false && g.turn !== seat) {
+    if (playingPhase(g) && (ranked || players[g.turn]) && serverInfo?.online[g.turn] === false && g.turn !== seat) {
       detail = `Ждём, пока ${displayName(g.turn)} вернётся. Ход сохранён.`;
     } else if (playingPhase(g) && !players[g.turn] && !isBot(g.turn, g)) {
       detail = ranked || botsEnabled && (awayUntil[g.turn] || 0) > Date.now()

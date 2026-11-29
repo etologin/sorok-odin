@@ -5,7 +5,7 @@ import "../bot-model.js";
 
 export const roomTtl = 30 * 60 * 1000;
 const seats = [0, 1, 2, 3];
-const presence = 40_000, sleepGrace = 12_000, heartbeat = 12_000;
+const presence = 40_000, heartbeat = 12_000;
 const avatars = new Set(["fox", "panda", "owl", "frog", "tiger", "bear", "octopus", "cat"]);
 const stickers = new Map([["trump", "Козырь!"], ["nice", "Хороший ход!"], ["take", "Забираю!"], ["again", "Реванш?"]]);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -15,7 +15,6 @@ const nameOf = (value, limit) => typeof value === "string" ? value.trim().slice(
 const live = (member, now) => Boolean(member && !member.sleep && !member.left && now - member.seen < presence);
 const awakeSeat = (state, seat, now) => live(state.members[state.seats[seat]], now);
 const hostSeat = state => Math.max(0, state.seats.indexOf(state.owner));
-const reserved = (member, now) => Boolean(member && !member.left && now < (member.sleep ? member.seen + sleepGrace : member.seen + presence));
 const canManage = (state, key, now) => key === state.owner || state.seats.includes(key) && !live(state.members[state.owner], now);
 const phase = state => state.match ? "ranked" : state.game ? "playing" : "lobby";
 const occupancy = state => state.seats.filter(Boolean).length;
@@ -46,8 +45,8 @@ function move(state, seat, action, now) {
   return true;
 }
 
-function botSeats(state, now) {
-  return state.bots && !state.match ? seats.filter(i => !reserved(state.members[state.seats[i]], now) && !awakeSeat(state, i, now)) : [];
+function botSeats(state) {
+  return state.bots && !state.match ? seats.filter(i => state.seats[i] === null) : [];
 }
 
 function tick(state, now) {
@@ -55,7 +54,7 @@ function tick(state, now) {
   if (!game || game.pause || state.due > now) return false;
   if (game.phase === "roll-result") Game.finishDice(game);
   else if (game.phase === "trick") Game.collect(game, seats.map(i => label(state, i)));
-  else if (["roll", "trump", "bid", "play"].includes(game.phase) && botSeats(state, now).includes(game.turn)) {
+  else if (["roll", "trump", "bid", "play"].includes(game.phase) && botSeats(state).includes(game.turn)) {
     const view = Game.view(game, game.turn);
     return move(state, game.turn, Bot.choose(view, {model:globalThis.FortyOneBotModel, sampleLimit:12}), now);
   } else return false;
@@ -76,10 +75,10 @@ function view(state, key, now) {
     watchers.set(m.viewer || id, {name:m.name, joined:previous?.joined || m.voice,
       mic:previous?.mic || m.voice && m.mic, listening:previous?.listening || m.voice && m.listening});
   }
-  const bots = botSeats(state, now);
+  const bots = botSeats(state);
   return {seat, hostSeat:hostSeat(state), manages:canManage(state, key, now), owner:state.owner === key,
     title:state.members[state.owner].name, seating:state.seating, revision:state.revision, chat:state.chat, chatTime:now,
-    players:state.seats.map((id, i) => id && (!bots.includes(i) || id === key) ? state.members[id].name : null),
+    players:state.seats.map(id => state.members[id]?.name ?? null),
     seatNames:state.seats.map(id => state.members[id]?.name ?? null), avatars:state.seats.map(id => state.members[id]?.avatar ?? null),
     online:seats.map(i => awakeSeat(state, i, now)), free:seats.filter(i => state.seats[i] === null), bots,
     accountSeats:state.seats.map((id, i) => awakeSeat(state, i, now) && Boolean(state.members[id]?.account)),
