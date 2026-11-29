@@ -487,6 +487,7 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
 .sticker-upload:has(input:disabled) { opacity: .5; }
 .sticker-status:empty { display: none; }
 .reaction-emoji { display: inline-block; font-size: 26px; line-height: 1; animation: reaction-pop .62s both; }
+.reaction-face { display: inline-block; width: 1em; height: 1em; object-fit: contain; vertical-align: middle; }
 .reaction-emoji[data-emoji="🤯"], .reaction-emoji[data-emoji="🫪"], .reaction-emoji[data-emoji="🤬"] { animation-name: reaction-spark; }
 .reaction-emoji[data-emoji="🤣"], .reaction-emoji[data-emoji="🤨"], .reaction-emoji[data-emoji="😘"] { animation-name: reaction-wiggle; }
 .reaction-emoji[data-emoji="🖕"] { animation-name: reaction-punch; }

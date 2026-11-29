@@ -24,7 +24,7 @@
   const connections = new Map();
   let mode = "home", network, players, game, state, seat = 0;
   let room = "", nickname = "", revision = 0, timer, networkStatus = "", waitingForState = false;
-  let seatTokens = [], chat = [], selectedCard = null, selectedDecision = null, hostSeat = 0, seating = "random", speechTimer;
+  let seatTokens = [], chat = [], chatClock, selectedCard = null, selectedDecision = null, hostSeat = 0, seating = "random", speechTimer;
   let profileAvatar = "fox", seatAvatars = [];
   let voiceRoster = [], watchers = [], seatNames = [], awayUntil = [];
   let botsEnabled = true, reseating = false, seatSwap = null, cardPreview = null, effectTimer, seatExpiryTimer;
@@ -217,7 +217,7 @@
     connections.clear();
     old?.stop();
     game = null; state = null; room = ""; mode = "home"; seat = 0; revision = 0;
-    seatTokens = []; chat = []; selectedCard = null; selectedDecision = null; networkStatus = ""; waitingForState = false;
+    seatTokens = []; chat = []; chatClock = null; selectedCard = null; selectedDecision = null; networkStatus = ""; waitingForState = false;
     hostSeat = 0; seating = "random"; seatAvatars = []; voiceRoster = [];
     watchers = []; seatNames = []; awayUntil = [];
     botsEnabled = true; reseating = false; seatSwap = null; cardPreview = null;
@@ -602,7 +602,7 @@
         seatAvatars = message.avatars;
         seating = message.seating;
         revision = message.revision;
-        chat = message.chat;
+        receiveChat(message);
         voiceRoster = message.voice;
         watchers = message.watchers;
         botsEnabled = message.botsEnabled;
@@ -749,7 +749,7 @@
           cardPreview = typeof message.cardPreview === "string" ? message.cardPreview : null;
           ticketAccepted = message.ticketAccepted;
           accountSeats = Array.isArray(message.accountSeats) ? message.accountSeats : [];
-          chat = message.chat;
+          receiveChat(message);
           networkStatus = ""; waitingForState = false;
           identity.spectator = message.seat === null;
           if (message.seat !== null) identity.watchOnly = false;
@@ -1255,30 +1255,39 @@
     broadcast(false);
     return true;
   }
+  function receiveChat(message) {
+    chat = message.chat;
+    if (Number.isFinite(message.chatTime)) chatClock = {time:message.chatTime, received:performance.now()};
+  }
+  function reactionFace(text) {
+    return text === "🫪" ? '<img class="reaction-face" src="assets/reaction-distorted.png" alt="">' : esc(text);
+  }
   function updateSpeech() {
     clearTimeout(speechTimer);
     const layer = $("speech");
     if (!layer || !state) return;
-    const now = Date.now(), latest = new Map();
+    const now = chatClock ? chatClock.time + performance.now() - chatClock.received : Date.now();
+    const latest = new Map(), latestReaction = new Map();
     for (const entry of chat) {
       if (seats.includes(entry.seat) && entry.name === (players[entry.seat] || displayName(entry.seat)) && expires(entry) > now) {
-        latest.set(entry.seat, entry);
+        (entry.reaction ? latestReaction : latest).set(entry.seat, entry);
       }
     }
-    layer.innerHTML = [...latest.values()].filter(entry => !entry.reaction).map(entry => {
+    layer.innerHTML = [...latest.values()].map(entry => {
       const position = (entry.seat - (seat ?? hostSeat) + 4) % 4;
       return `<div class="speech speech-${position}">${esc(entry.text)}</div>`;
     }).join("");
     for (const avatar of screen.querySelectorAll("[data-avatar-reaction]")) {
-      const entry = latest.get(Number(avatar.dataset.avatarReaction));
-      const signature = entry?.reaction ? `${entry.time}:${entry.sticker || entry.text}` : "";
+      const entry = latestReaction.get(Number(avatar.dataset.avatarReaction));
+      const signature = entry ? `${entry.time}:${entry.sticker || entry.text}` : "";
       if (signature === (avatar.dataset.reaction || "")) continue;
       avatar.dataset.reaction = signature;
       avatar.innerHTML = !signature ? "" : TableStickers.valid(entry.sticker)
         ? `<span class="table-sticker">${TableStickers.art(entry.sticker)}</span>`
-        : `<span class="reaction-emoji" data-emoji="${esc(entry.text)}">${esc(entry.text)}</span>`;
+        : `<span class="reaction-emoji" data-emoji="${esc(entry.text)}">${reactionFace(entry.text)}</span>`;
     }
-    if (latest.size) speechTimer = setTimeout(updateSpeech, Math.max(25, Math.min(...[...latest.values()].map(e => expires(e) - now))));
+    const visible = [...latest.values(), ...latestReaction.values()];
+    if (visible.length) speechTimer = setTimeout(updateSpeech, Math.max(25, Math.min(...visible.map(e => expires(e) - now))));
     function expires(entry) {return entry.time + (entry.sticker ? 6000 : entry.reaction ? 3000 : 5000);}
   }
   function sendReaction(text, sticker) {
@@ -1519,7 +1528,7 @@
       }
       return "photo";
     });
-    member.link.send({kind:"room", seat:member.seat, hostSeat, seating, players:[...players], avatars, revision, chat,
+    member.link.send({kind:"room", seat:member.seat, hostSeat, seating, players:[...players], avatars, revision, chat, chatTime:Date.now(),
       state:game ? G.view(game, member.seat) : null, voice:voiceRoster, watchers, seatNames, awayUntil,
       botsEnabled, reseating, seatSwap, cardPreview, ticketAccepted:Boolean(member.ticket),
       accountSeats:game || ranked ? undefined : checkedAccounts(),
@@ -1751,7 +1760,7 @@
     const pauseButton = seat !== null && "pause" in g && g.phase !== "over" && !g.pause && !waitingForState
       ? button("pauseGame", "Перекур", "quiet") : "";
     const reactionDock = `<div class="reaction-dock" role="group" aria-label="Быстрые эмоции">${[...reactions].map(([text, label]) =>
-      `<button type="button" data-reaction="${text}" aria-label="${label}" class="quiet">${text}</button>`).join("")}</div>`;
+      `<button type="button" data-reaction="${text}" aria-label="${label}" class="quiet">${reactionFace(text)}</button>`).join("")}</div>`;
     const tools = `<div class="game-tools actions">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}
       ${room && seat !== null ? button("stickers", "Стикеры", "quiet") : ""}
       ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div>`;

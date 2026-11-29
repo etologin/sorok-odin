@@ -78,7 +78,7 @@ function view(state, key, now) {
   }
   const bots = botSeats(state, now);
   return {seat, hostSeat:hostSeat(state), manages:canManage(state, key, now), owner:state.owner === key,
-    title:state.members[state.owner].name, seating:state.seating, revision:state.revision, chat:state.chat,
+    title:state.members[state.owner].name, seating:state.seating, revision:state.revision, chat:state.chat, chatTime:now,
     players:state.seats.map((id, i) => id && (!bots.includes(i) || id === key) ? state.members[id].name : null),
     seatNames:state.seats.map(id => state.members[id]?.name ?? null), avatars:state.seats.map(id => state.members[id]?.avatar ?? null),
     online:seats.map(i => awakeSeat(state, i, now)), free:seats.filter(i => state.seats[i] === null), bots,

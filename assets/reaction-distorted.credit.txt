@@ -1,0 +1,5 @@
+Distorted Face emoji artwork from Twemoji 17.0.3.
+Copyright Twitter, Inc. and other contributors.
+Source: https://github.com/jdecked/twemoji/blob/v17.0.3/assets/72x72/1faea.png
+License: Creative Commons Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/).
+The PNG is used unmodified.
