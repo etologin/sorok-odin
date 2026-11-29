@@ -106,7 +106,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " SorokOdinAndroid/1.3");
+        settings.setUserAgentString(settings.getUserAgentString() + " SorokOdinAndroid/1.3.2");
         gameView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -180,10 +180,17 @@ public final class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 if (view != gameView || loadFailed || !isGameAddress(Uri.parse(url))) return;
-                loading = false;
-                loadFailures = 0;
-                main.removeCallbacks(pageDeadline);
-                hideOffline();
+                view.evaluateJavascript("Boolean(document.querySelector('#screen > :first-child:not(#bootStatus)'))", ready -> {
+                    if (view != gameView || loadFailed || !url.equals(view.getUrl())) return;
+                    if (!"true".equals(ready)) {
+                        failPage(false);
+                        return;
+                    }
+                    loading = false;
+                    loadFailures = 0;
+                    main.removeCallbacks(pageDeadline);
+                    hideOffline();
+                });
             }
 
             @Override

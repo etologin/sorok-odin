@@ -35,7 +35,39 @@
       <button type="button" class="quiet" data-orientation="landscape">Горизонтально</button>
       <button type="button" class="quiet" data-orientation="portrait">Вертикально</button>
     </div></details></div></header>
-<main id="screen"></main>
+<main id="screen"><section class="panel" id="bootStatus">
+  <p id="bootMessage" role="status">Загружаем игру…</p>
+  <button type="button" class="secondary" id="retryBoot">Загрузить снова</button>
+</section></main>
+<script>
+(() => {
+  const notice = document.getElementById("bootStatus"), message = document.getElementById("bootMessage");
+  const key = "41-startup-retries";
+  const nativeRecovery = /\bSorokOdinAndroid\/1\.3\.2\b/.test(navigator.userAgent);
+  let attempt = 0, timer;
+  try {attempt = Number(sessionStorage.getItem(key)) || 0;} catch {}
+  function reload(next) {
+    if (!notice.isConnected) return;
+    try {sessionStorage.setItem(key, String(next));} catch {}
+    location.reload();
+  }
+  function check() {
+    clearTimeout(timer);
+    if (!notice.isConnected) {
+      try {sessionStorage.removeItem(key);} catch {}
+      return;
+    }
+    message.textContent = navigator.onLine === false ? "Интернет отключён. Ждём восстановление сети…" : "Игра пока не загрузилась.";
+    if (navigator.onLine !== false && attempt < 3 && !nativeRecovery) {
+      timer = setTimeout(() => reload(attempt + 1), 2000 * 2 ** attempt);
+    }
+  }
+  document.getElementById("retryBoot").onclick = () => reload(0);
+  if (!nativeRecovery) window.addEventListener("online", () => reload(0));
+  window.addEventListener("load", check, {once:true});
+  timer = setTimeout(check, 15000);
+})();
+</script>
 <div id="matchEffect" class="match-effect" aria-hidden="true"></div>
 <dialog id="modal"><div id="modalBody"></div><button id="closeModal" class="primary">Понятно</button></dialog>
 <noscript>Для игры включи JavaScript в браузере.</noscript>
