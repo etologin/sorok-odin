@@ -6,13 +6,13 @@ const {resolve} = require("node:path");
 const Game = require("../game.js");
 const Bot = require("../bot.js");
 
-const generator = process.argv[2];
-if (!generator) throw new Error("Usage: node scripts/check-neural-selfplay.cjs <compiled simulator>");
+const [generator, ...flags] = process.argv.slice(2);
+if (!generator) throw new Error("Usage: node scripts/check-neural-selfplay.cjs <compiled simulator> [--score-play]");
 
 const names = ["A", "B", "C", "D"];
 let decisions = 0;
 for (let index = 0; index < 30; index++) {
-  const text = execFileSync(resolve(generator), ["trace", String(100071 + index * 9157)], {
+  const text = execFileSync(resolve(generator), ["trace", String(100071 + index * 9157), ...flags], {
     encoding:"utf8", maxBuffer:64 * 1024 * 1024
   });
   let game = null;

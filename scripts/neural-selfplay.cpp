@@ -48,9 +48,15 @@ int matchWinner(const Seats &scores) {
   return left == right ? -1 : int(right > left);
 }
 
+int toWin(const Seats &scores, int team) {
+  const int a = scores[team], b = scores[team + 2];
+  return std::max(0, 41 - std::max(a, b)) + std::max(0, 1 - std::min(a, b));
+}
+
 struct Board {
   Seats scores{}, bids{}, taken{}, voids{}, shown{-1, -1, -1, -1};
   Hand remaining{FullSuit, FullSuit, FullSuit, FullSuit};
+  std::array<float, 4> importance{};
   int dealer = 0, trump = -1, lead = -1, top = -1, winner = -1, played = 0, round = 0, left = 13;
   void reset(int newDealer) {
     dealer = newDealer;
@@ -76,6 +82,30 @@ struct Board {
     lead = top = -1;
     shown.fill(-1);
     return winner;
+  }
+
+  void weighContracts() {
+    std::array<float, 16> grades;
+    for (int mask = 0; mask < 16; ++mask) {
+      Seats projected = scores;
+      for (int seat = 0; seat < 4; ++seat) {
+        projected[seat] += bidValue(bids[seat]) * ((mask & (1 << seat)) ? 1 : -1);
+      }
+      const int winner = matchWinner(projected);
+      const int gap = toWin(projected, 1) - toWin(projected, 0);
+      grades[mask] = winner < 0 ? float(gap) / (18 + std::abs(gap)) : winner == 0 ? 1.5f : -1.5f;
+    }
+    float total = 0;
+    for (int seat = 0; seat < 4; ++seat) {
+      const int mask = 1 << seat;
+      float impact = 0;
+      for (int outcome = 0; outcome < 16; ++outcome) {
+        if (!(outcome & mask)) impact += std::abs(grades[outcome | mask] - grades[outcome]);
+      }
+      importance[seat] = impact;
+      total += impact;
+    }
+    for (float &impact : importance) impact = std::clamp(1.4f * std::sqrt(4 * impact / std::max(.01f, total)), .45f, 2.8f);
   }
 };
 
@@ -172,7 +202,24 @@ class Match {
   const Network &network;
   std::array<int, 3> observations{};
   std::array<Example, 3 * SamplesPerPhase> examples{};
-  bool trace;
+  bool trace, scorePlay;
+
+  int legalBids(int seat, int *options, int alreadyBid) const {
+    const int required = minimum(board.scores[seat]);
+    const bool canRedeal = scorePlay && seat == board.dealer && alreadyBid + bidValue(required) < 11;
+    const int ally = partner(seat), rival = next(seat);
+    const int rivalPoints = bidValue(board.bids[rival]) + bidValue(board.bids[partner(rival)]);
+    int count = 0;
+    for (int bid = required; bid <= 13; ++bid) {
+      if (canRedeal && alreadyBid + bidValue(bid) >= 11 && bidValue(board.bids[ally]) + bidValue(bid) <= rivalPoints) {
+        Seats projected = board.scores;
+        for (int i = 0; i < 4; ++i) projected[i] += bidValue(i == seat ? bid : board.bids[i]);
+        if (matchWinner(projected) != (seat & 1)) continue;
+      }
+      options[count++] = 55 + bid;
+    }
+    return count;
+  }
 
   int heuristic(const Hand &hand, const int *options, int count, int seat, int phase) {
     if (count == 1) return options[0];
@@ -182,11 +229,21 @@ class Match {
       float accuracy = handStrength(hand, board.trump), preference = variation[(seat + board.round) & 3];
       if (board.scores[companion] >= 36 && board.scores[seat] <= 2) preference -= .3f;
       if (board.bids[companion] >= 5 && board.scores[companion] > 0) preference -= .25f;
-      return 55 + std::clamp(int(std::floor(accuracy + preference + .22f)), options[0] - 55, options[count - 1] - 55);
+      if (scorePlay && board.bids[next(seat)] && board.bids[(seat + 3) & 3] && board.bids[companion]) {
+        preference -= std::clamp((toWin(board.scores, 1 - (seat & 1)) - toWin(board.scores, seat & 1)) / 25.0f, 0.0f, .65f);
+      }
+      const int target = 55 + int(std::floor(accuracy + preference + .22f));
+      int index = 0;
+      while (index + 1 < count && options[index + 1] <= target) ++index;
+      return options[index];
     }
     auto pressure = [&](int i) {
       int need = board.bids[i] - board.taken[i];
-      return need > 0 && need <= board.left ? 1.0f + std::min(1.4f, bidValue(board.bids[i]) / 12.0f) : 0.0f;
+      if (need <= 0 || need > board.left) return 0.0f;
+      const float base = 1.0f + std::min(1.4f, bidValue(board.bids[i]) / 12.0f);
+      if (!scorePlay) return base;
+      const float urgency = 1 + .3f * float(need) / board.left;
+      return std::min(3.3f, (.35f * base + .65f * board.importance[i]) * urgency);
     };
     float own = pressure(seat), friendNeed = pressure(companion);
     int best = options[0];
@@ -207,7 +264,9 @@ class Match {
           value += (height + (high ? 13 : 0) - (cut ? 16 : 0)) * std::min(1.7f, own);
           if (friendNeed && color != board.trump) value += (friendVoid && trumpOutside && !enemyVoid ? 13 : 4) * friendNeed / (1 + own);
         } else if (suit(board.top) == color ? card > board.top : color == board.trump) {
-          float gain = board.winner == companion ? (own - friendNeed) * 12 - 9 : 9 + own * 14 + pressure(board.winner) * 7;
+          float deny = pressure(board.winner);
+          if (scorePlay && board.winner != companion && board.bids[board.winner] - board.taken[board.winner] == 1) deny *= 1.5f;
+          float gain = board.winner == companion ? (own - friendNeed) * 12 - 9 : 9 + own * 14 + deny * 7;
           value += gain * (board.played == 3 || high ? 1 : .63f);
         }
       }
@@ -219,8 +278,9 @@ class Match {
   int decide(const Hand &own, const int *options, int count, int seat, int phase) {
     if (count == 1 && !trace) return options[0];
     int countSeen = ++observations[phase];
-    const int slot = countSeen <= SamplesPerPhase ? countSeen - 1 : decisions.below(countSeen);
-    const bool sample = slot < SamplesPerPhase;
+    const int samples = scorePlay ? (phase == 2 ? int(examples.size()) : 0) : SamplesPerPhase;
+    const int slot = countSeen <= samples ? countSeen - 1 : decisions.below(countSeen);
+    const bool sample = slot < samples;
     const bool explore = decisions.below(100) < (sample ? 38 : 4);
     int action = -1;
     Features input{};
@@ -234,7 +294,7 @@ class Match {
       action = options[decisions.below(choices)];
     } else action = heuristic(own, options, count, seat, phase);
     if (sample) {
-      Example &entry = examples[phase * SamplesPerPhase + slot];
+      Example &entry = examples[(scorePlay ? 0 : phase * SamplesPerPhase) + slot];
       std::copy(input.begin(), input.end(), entry.row.begin());
       entry.row[FeatureCount] = int8_t(action);
       entry.row[FeatureCount + 2] = -1;
@@ -264,8 +324,8 @@ class Match {
 
 public:
   int neuralTurns = 0, rounds = 0;
-  Match(uint64_t seed, const Network &model, bool log)
-    : cards{seed}, decisions{seed ^ 0x904f2b3a2652e31bULL}, network(model), trace(log) {}
+  Match(uint64_t seed, const Network &model, bool log, bool scorePolicy = false)
+    : cards{seed}, decisions{seed ^ 0x904f2b3a2652e31bULL}, network(model), trace(log), scorePlay(scorePolicy) {}
 
   int play(std::ostream &dataset) {
     int dealer = cards.below(4);
@@ -277,14 +337,14 @@ public:
       board.trump = decide(hands[seat], options, 4, seat, 0) - 52;
       int committed = 0;
       for (int i = 0; i < 4; ++i) {
-        int required = minimum(board.scores[seat]);
-        for (int bid = required; bid <= 13; ++bid) options[bid - required] = 55 + bid;
-        board.bids[seat] = decide(hands[seat], options, 14 - required, seat, 1) - 55;
+        int count = legalBids(seat, options, committed);
+        board.bids[seat] = decide(hands[seat], options, count, seat, 1) - 55;
         committed += bidValue(board.bids[seat]);
         seat = next(seat);
       }
       dealer = next(dealer);
       if (committed < 11) continue;
+      if (scorePlay) board.weighContracts();
       for (int turn = 0; turn < 52; ++turn) {
         Hand &own = hands[seat];
         int count = 0;
@@ -305,7 +365,11 @@ public:
       for (int i = 0; i < 4; ++i) board.scores[i] += bidValue(board.bids[i]) * (board.taken[i] >= board.bids[i] ? 1 : -1);
       for (auto &entry : examples) if (entry.round == board.round) {
         int a = entry.seat, b = partner(a);
-        entry.row[FeatureCount + 2] = int8_t(board.taken[a] >= board.bids[a] && board.taken[b] >= board.bids[b]);
+        if (scorePlay) {
+          const int c = next(a), d = partner(c);
+          entry.row[FeatureCount + 2] = int8_t(int(board.taken[a] >= board.bids[a]) + int(board.taken[b] >= board.bids[b])
+            + int(board.taken[c] < board.bids[c]) + int(board.taken[d] < board.bids[d]));
+        } else entry.row[FeatureCount + 2] = int8_t(board.taken[a] >= board.bids[a] && board.taken[b] >= board.bids[b]);
       }
       int winner = matchWinner(board.scores);
       if (trace) {
@@ -325,13 +389,15 @@ public:
 };
 
 int main(int argc, char **argv) try {
+  const bool scorePlay = argc > 1 && std::string(argv[argc - 1]) == "--score-play";
+  if (scorePlay) --argc;
   if (argc == 3 && std::string(argv[1]) == "trace") {
     Network initial(nullptr);
-    Match match(std::stoull(argv[2]), initial, true);
+    Match match(std::stoull(argv[2]), initial, true, scorePlay);
     std::ofstream sink;
     return match.play(sink) < 0;
   }
-  if (argc < 5 || argc > 6) throw std::runtime_error("selfplay <games> <seed> <threads> <directory> [weights.bin]");
+  if (argc < 5 || argc > 6) throw std::runtime_error("selfplay <games> <seed> <threads> <directory> [weights.bin] [--score-play]");
   const int games = std::stoi(argv[1]), threads = std::stoi(argv[3]);
   const uint64_t seed = std::stoull(argv[2]);
   const std::filesystem::path folder(argv[4]);
@@ -346,7 +412,7 @@ int main(int argc, char **argv) try {
     for (int i = t; dataset && i < games; i += threads) {
       uint64_t episode = seed + uint64_t(i) * 0x9e3779b97f4a7c15ULL;
       for (;;) {
-        Match match(episode, model, false);
+        Match match(episode, model, false, scorePlay);
         if (match.play(dataset) >= 0) {
           rounds += match.rounds;
           neuralTurns += match.neuralTurns;

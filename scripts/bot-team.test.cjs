@@ -50,6 +50,27 @@ test("changing hidden cards does not change a bot's decision", () => {
     else Game.act(game, game.turn, {type:"bid", value:13});
   }
   check();
+  while (game.played.length < 8) {
+    if (game.phase === "trick") Game.collect(game, ["A", "B", "C", "D"]);
+    else {
+      const card = Game.legal(game.hands[game.turn], game.trick).at(-1);
+      assert(Game.act(game, game.turn, {type:"play", value:card}));
+    }
+  }
+  check();
+});
+
+test("the public card memory records completed tricks, the table, and failures to follow suit", () => {
+  const played = [[{seat:0, card:"c14"}, {seat:1, card:"c3"}, {seat:2, card:"h3"}, {seat:3, card:"c7"}]];
+  const trick = [{seat:0, card:"s12"}];
+  const view = {hand:["c4"], turn:1, dealer:3, phase:"play", trump:"h", played, trick,
+    tricks:[0, 0, 1, 0], bids:[3, 3, 3, 3], scores:[1, 24, 20, 3]};
+  const observed = Bot.teamFeatures(view);
+  for (const card of ["c14", "c3", "h3", "c7", "s12"]) assert.equal(observed[52 + Game.deck.indexOf(card)], 16);
+  assert.equal(observed[52 + Game.deck.indexOf("c13")], 0);
+  assert.equal(observed[Game.deck.indexOf("c4")], 16);
+  assert.equal(observed[104 + 4 + Game.suits.indexOf("c")], 16);
+  assert.equal(observed[104 + 4 + Game.suits.indexOf("h")], 0);
 });
 
 test("bidding accounts for the partner's score and bid with the same hand", () => {
@@ -71,6 +92,7 @@ test("the last bidder preserves a redeal when opening gives the opponents the be
   };
   assert.equal(choose(view).value, 2);
   assert.equal(choose({...view, scores:[0, 0, 0, 0]}).value, 2);
+  assert.equal(choose({...view, bids:[3, 2, 3, null]}).value, 2);
 });
 
 test("a strong hand can open the deal when the pair can finish the match", () => {
