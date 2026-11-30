@@ -227,6 +227,13 @@
     ticketAccepted = undefined; accountSeats = [];
     nextTicketCheck = refreshTicketAt = 0;
   }
+  function startSolo() {
+    clean();
+    mode = "solo";
+    players = [playerName(), null, null, null];
+    seatAvatars[0] = playerAvatar();
+    start();
+  }
   function home(message = "") {
     clean();
     const version = navigator.userAgent.match(/\bSorokOdinAndroid\/(\d+(?:\.\d+)*)\b/)?.[1];
@@ -243,11 +250,8 @@
       ${version ? `<small class="muted apk-version">Версия APK ${esc(version)}</small>` : ""}
       </div><div class="art" aria-hidden="true"><div class="orbit"></div>${card("s13","hero-card back")}${card("h14","hero-card front")}</div></section>`;
     on("practice", () => {
-      if (A.enabled) {createServerTable(true); return;}
-      mode = "solo";
-      players = [playerName(), null, null, null];
-      seatAvatars[0] = playerAvatar();
-      start();
+      if (A.enabled && navigator.onLine !== false) createServerTable(true);
+      else startSolo();
     });
     on("friends", () => setup());
     on("resumeTable", () => {if (saved.length === 1) reopenTable(saved[0]); else setup();});
@@ -582,8 +586,17 @@
       };
       const list = $("tableList");
       let pending = false, retryAt = 0, failures = 0;
+      function unavailable(message) {
+        delete list.dataset.tables;
+        list.innerHTML = `<p class="notice">${esc(message)}</p>${button("offlinePractice", "Сыграть с ботами на этом устройстве", "secondary")}`;
+        on("offlinePractice", startSolo);
+      }
       async function refresh(force = false) {
-        if (pending || !list.isConnected || navigator.onLine === false || !force && (document.hidden || performance.now() < retryAt)) return;
+        if (pending || !list.isConnected || !force && (document.hidden || performance.now() < retryAt)) return;
+        if (navigator.onLine === false) {
+          if (!$("offlinePractice")) unavailable("Подключись к интернету, чтобы загрузить столы.");
+          return;
+        }
         pending = true;
         try {
           const tables = await A.tables();
@@ -599,9 +612,9 @@
               <div class="actions">${join ? `<button class="secondary" data-join="${esc(table.room)}" data-server="${Boolean(table.server)}">${table.phase === "ranked" ? "Войти" : "Сесть"}</button>` : ""}
               <button class="quiet" data-watch="${esc(table.room)}" data-server="${Boolean(table.server)}">Смотреть</button></div></li>`;
           }).join("")}</ul>` : '<p class="muted">Открытых столов пока нет.</p>';
-        } catch (error) {
-          delete list.dataset.tables;
-          list.textContent = error.message;
+        } catch {
+          if (!list.isConnected) return;
+          if (!$("offlinePractice")) unavailable("Не удалось загрузить список столов. Попробуй обновить его позже.");
           retryAt = performance.now() + Math.min(60000, 12000 * 2 ** failures);
           failures = Math.min(failures + 1, 3);
         } finally {pending = false;}
@@ -653,8 +666,11 @@
     let painted = "";
     const remember = ready => saveSession({mode:"server", room:code, identity, owner, ready});
     remember(!create);
-    screen.innerHTML = `<section class="panel"><h2>Подключение…</h2><p id="netMsg" class="notice" role="status">Открываем стол…</p>${button("cancel","Отмена","secondary")}</section>`;
+    screen.innerHTML = `<section class="panel"><h2>Подключение…</h2><p id="netMsg" class="notice" role="status">Открываем стол…</p>
+      <div class="actions">${button("cancel","Отмена","secondary")}${create && identity.startWithBots
+        ? '<button id="offlinePractice" class="secondary" hidden>Сыграть с ботами на этом устройстве</button>' : ""}</div></section>`;
     on("cancel", () => {forgetSession(); setup();});
+    on("offlinePractice", startSolo);
     network = ServerRoom.connect(code, {...identity,kind:create ? "create" : "join"}, {
       change(path) {
         if (ranked && (path === null || path === "/matches/" + ranked.id)) {
@@ -711,7 +727,10 @@
         painted = "";
         if (state) render();
         else if (serverInfo) lobby();
-        else if ($("netMsg")) $("netMsg").textContent = message;
+        else if ($("netMsg")) {
+          $("netMsg").textContent = "Не удалось подключиться к столу. Повторяем подключение…";
+          if ($("offlinePractice")) $("offlinePractice").hidden = false;
+        }
       },
       fail(message, closed) {
         if (closed) {
