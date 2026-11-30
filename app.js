@@ -229,7 +229,8 @@
   }
   function home(message = "") {
     clean();
-    const android = /\bSorokOdinAndroid\//.test(navigator.userAgent);
+    const version = navigator.userAgent.match(/\bSorokOdinAndroid\/(\d+(?:\.\d+)*)\b/)?.[1];
+    const android = Boolean(version);
     const updates = /\bSorokOdinUpdates\/1\b/.test(navigator.userAgent);
     const download = !android || updates
       ? `<a class="quiet home-download" href="https://github.com/etologin/sorok-odin/releases/latest/download/Sorok-odin.apk">${android ? "Обновить APK" : "Скачать APK для Android"}</a>`
@@ -239,6 +240,7 @@
       <div class="motif" aria-hidden="true">${G.suits.map(s => G.symbols[s]).join(" ")}</div><h1>Сорок <br>один</h1>
       <p>Парная карточная игра до 41 очка. Собери друзей за одним столом.</p>
       <div class="actions">${saved.length ? button("resumeTable","Вернуться к партии") : ""}${button("friends","Играть с друзьями")}${button("practice","Сыграть с ботами","secondary")}${A.enabled ? button("tournaments","Турниры","secondary") + button("leaders","Рейтинг игроков","quiet") : ""}${download}</div>
+      ${version ? `<small class="muted apk-version">Версия APK ${esc(version)}</small>` : ""}
       </div><div class="art" aria-hidden="true"><div class="orbit"></div>${card("s13","hero-card back")}${card("h14","hero-card front")}</div></section>`;
     on("practice", () => {
       if (A.enabled) {createServerTable(true); return;}
@@ -579,13 +581,14 @@
         if (control) reopenTable(saved[Number(control.dataset.saved)]);
       };
       const list = $("tableList");
-      let pending = false;
+      let pending = false, retryAt = 0, failures = 0;
       async function refresh(force = false) {
-        if (pending || !list.isConnected || document.hidden && !force) return;
+        if (pending || !list.isConnected || navigator.onLine === false || !force && (document.hidden || performance.now() < retryAt)) return;
         pending = true;
         try {
           const tables = await A.tables();
           if (!list.isConnected) return;
+          retryAt = failures = 0;
           const signature = JSON.stringify([A.signedIn, tables]);
           if (list.dataset.tables === signature) return;
           list.dataset.tables = signature;
@@ -599,6 +602,8 @@
         } catch (error) {
           delete list.dataset.tables;
           list.textContent = error.message;
+          retryAt = performance.now() + Math.min(60000, 12000 * 2 ** failures);
+          failures = Math.min(failures + 1, 3);
         } finally {pending = false;}
       }
       list.onclick = event => {
@@ -606,7 +611,7 @@
         if (target) connect(false, Boolean(target.dataset.watch), target.dataset.join || target.dataset.watch, target.dataset.server === "true");
       };
       on("reloadTables", () => refresh(true));
-      directoryTimer = setInterval(refresh, 5000);
+      directoryTimer = setInterval(refresh, 12000);
       refresh(true);
     }
   }
@@ -1030,7 +1035,10 @@
     ranked = null;
   }
   function wakeRanked() {
-    if (!document.hidden && ranked) syncRanked(ranked);
+    if (!document.hidden && ranked) {
+      ranked.nextPoll = 0;
+      syncRanked(ranked);
+    }
   }
   function connectRanked(id, watch, force = false) {
     if (!force && ranked?.id === id && ranked.watch === watch) return;
@@ -1038,9 +1046,9 @@
     stopRanked();
     state = null;
     selectedCard = selectedDecision = null;
-    const match = {id, watch, version:-1, error:""};
+    const match = {id, watch, version:-1, error:"", nextPoll:0, lastChange:performance.now(), failures:0};
     ranked = match;
-    match.timer = setInterval(wakeRanked, 1100);
+    match.timer = setInterval(() => syncRanked(match), 400);
     document.addEventListener("visibilitychange", wakeRanked);
     window.addEventListener("online", wakeRanked);
     paintRanked();
@@ -1055,6 +1063,16 @@
   function applyRanked(match, result) {
     if (ranked !== match || match.version > result.version) return;
     const changed = match.version !== result.version || match.error || !state;
+    const now = performance.now(), game = result.state;
+    if (match.version !== result.version || !state) match.lastChange = now;
+    const idle = now - match.lastChange;
+    let delay;
+    if (!game.pause && ["trick", "roll-result"].includes(game.phase)) delay = match.watch ? 3500 : 1400;
+    else if (game.pause || idle > 90000) delay = 15000;
+    else if (idle > 20000) delay = 6500;
+    else delay = game.turn === result.seat || match.watch ? 4200 : 1900;
+    match.nextPoll = now + delay;
+    match.failures = 0;
     match.error = "";
     if (!changed) return;
     if (seat !== result.seat) selectedCard = selectedDecision = null;
@@ -1074,7 +1092,11 @@
     }
   }
   function rankError(match, error) {
-    if (ranked !== match || match.error === error.message) return;
+    if (ranked !== match) return;
+    const delay = error.status === 429 ? 30000 : Math.min(60000, 1000 * 2 ** match.failures);
+    match.nextPoll = performance.now() + delay;
+    match.failures = Math.min(6, match.failures + 1);
+    if (match.error === error.message) return;
     match.error = error.message;
     paintRanked();
     if (error.status === 401 && A.signedIn) {
@@ -1082,7 +1104,8 @@
     }
   }
   async function syncRanked(match) {
-    if (match.reading || state?.phase === "over") return;
+    if (ranked !== match || match.reading || match.sending || state?.phase === "over" || document.hidden
+        || navigator.onLine === false || performance.now() < match.nextPoll) return;
     match.reading = true;
     const version = match.version;
     try {applyRanked(match, await A.match(match.id, match.watch));}
@@ -1091,7 +1114,7 @@
   }
   async function rankedMove(type, value) {
     const match = ranked;
-    if (!match || match.sending || seat === null || !state) return;
+    if (!match || match.sending || match.error || navigator.onLine === false || seat === null || !state) return;
     match.sending = true;
     const version = match.version;
     try {applyRanked(match, await A.move(match.id, {type, value, version}));}

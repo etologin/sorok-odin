@@ -2,7 +2,8 @@
 const ServerRoom = (() => {
   function connect(room, first, events) {
     let stopped = false, ready = false, recovering = false, busy = 0, audio, voiceStatus;
-    let retryAt = 0, rateLimited = false, failures = 0, presence = crypto.randomUUID(), suspended = false;
+    let retryAt = 0, nextPollAt = 0, lastChange = 0, previous, rateLimited = false, failures = 0;
+    let presence = crypto.randomUUID(), suspended = false;
     let queue = Promise.resolve();
     const token = first.token;
     const online = () => navigator.onLine !== false;
@@ -11,6 +12,22 @@ const ServerRoom = (() => {
     function connectionLost(message) {
       recovering = true;
       events.status(message, true);
+    }
+
+    function schedulePoll(snapshot) {
+      const now = performance.now(), game = snapshot.state;
+      if (!previous || snapshot.revision !== previous.revision || snapshot.rankedId !== previous.rankedId) lastChange = now;
+      previous = snapshot;
+      const idle = now - lastChange;
+      let delay;
+      if (snapshot.rankedId) delay = 6500;
+      else if (!game || game.pause) delay = idle > 30000 ? 12000 : 4500;
+      else if (["trick", "roll-result"].includes(game.phase) || snapshot.bots?.includes(game.turn)) delay = 1500;
+      else if (idle > 90000) delay = 15000;
+      else if (idle > 20000) delay = 6500;
+      else delay = game.turn === snapshot.seat || snapshot.seat === null ? 4500 : 1900;
+      if (voiceStatus?.joined && !snapshot.voice?.some(peer => peer.id !== audio?.id)) delay = Math.min(delay, 4000);
+      nextPollAt = now + delay;
     }
 
     function request(message, action = false) {
@@ -26,7 +43,10 @@ const ServerRoom = (() => {
           ready = true;
           recovering = rateLimited = false;
           retryAt = failures = 0;
-          if (snapshot.players) events.update(snapshot);
+          if (snapshot.players) {
+            schedulePoll(snapshot);
+            events.update(snapshot);
+          }
           if (!online()) offline();
           else if (suspended && marker === presence) api({kind:"sleep"}, true, marker).catch(() => {});
           else if (returning) advertise();
@@ -38,8 +58,8 @@ const ServerRoom = (() => {
           const missing = error.status === 404 && error.code !== "room-gone";
           if (rejoin || missing || !error.status || error.status >= 500 || error.status === 408 || error.status === 429 || error.code === "room-busy") {
             rateLimited = error.status === 429;
-            retryAt = performance.now() + (rateLimited ? 30000 : Math.min(8000, 1000 * 2 ** failures));
-            failures = Math.min(failures + 1, 4);
+            retryAt = performance.now() + (rateLimited ? 30000 : Math.min(60000, 1000 * 2 ** failures));
+            failures = Math.min(failures + 1, 6);
             connectionLost(error.message);
           } else if (error.status === 404 || !ready) {
             events.fail(error.message, error.status === 404);
@@ -53,7 +73,7 @@ const ServerRoom = (() => {
       return result;
     }
     function poll() {
-      if (!stopped && !busy && !suspended && !document.hidden && online() && performance.now() >= retryAt) {
+      if (!stopped && !busy && !suspended && !document.hidden && online() && performance.now() >= Math.max(retryAt, nextPollAt)) {
         request(ready ? {kind:"sync"} : first);
       }
     }
@@ -67,6 +87,7 @@ const ServerRoom = (() => {
       if (suspended) presence = crypto.randomUUID();
       suspended = false;
       if (!rateLimited) retryAt = 0;
+      nextPollAt = 0;
       poll();
     }
     function onVisibility() {
@@ -79,7 +100,7 @@ const ServerRoom = (() => {
     function advertise() {
       if (!stopped && ready && !recovering && voiceStatus && online() && !suspended) request({...voiceStatus, peer:audio?.id}, true);
     }
-    const timer = setInterval(poll, 1150);
+    const timer = setInterval(poll, 350);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("online", wake);
     window.addEventListener("offline", offline);

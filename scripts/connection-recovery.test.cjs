@@ -111,14 +111,28 @@ test("a transient service 404 retries without discarding the table identity", as
   });
   try {
     await flush();
-    await web.advance(1150);
+    await web.advance(4900);
     assert.deepEqual(notices, [["Service failed", true]]);
     assert.deepEqual(failures, []);
-    await web.advance(1150);
+    await web.advance(1500);
     assert.equal(seen.at(-1).token, "same-token");
     assert.equal(seen.at(-1).kind, "sync");
-    await web.advance(1150);
+    await web.advance(4900);
     assert.deepEqual(failures, [["Table closed", true]]);
+  } finally {link.stop();}
+});
+
+test("ranked rooms use fewer roster requests while match requests run separately", async () => {
+  let requests = 0;
+  const web = browser("server-room.js", "ServerRoom", {RoomAccounts:{async room() {
+    requests++;
+    return {players:["A", "B", "C", "D"], rankedId:"match", revision:1};
+  }}});
+  const link = web.api.connect("112233", {kind:"join", token:"same-token"}, {status(){}, fail(){}, update(){}});
+  try {
+    await flush();
+    await web.advance(60000);
+    assert(requests >= 9 && requests <= 10, `Expected at most 10 requests, got ${requests}`);
   } finally {link.stop();}
 });
 

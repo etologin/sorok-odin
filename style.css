@@ -892,3 +892,4 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .game-screen .trickcard.t3 { transform: translate(10px, -4px) rotate(3deg); }
   .game-screen .voice-controls .quiet { padding-inline: 6px; }
 }
+.apk-version { display: block; margin-top: 10px; }
