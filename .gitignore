@@ -3,6 +3,7 @@
 /relay/.dev.vars*
 /accounts/.wrangler/
 /accounts/.dev.vars*
+/accounts/self-host/node_modules/
 /.sorok-deep-run/
 /.sorok-deep-venv/
 /scripts/__pycache__/

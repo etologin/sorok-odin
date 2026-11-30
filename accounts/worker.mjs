@@ -379,6 +379,11 @@ async function endpoint(request, env, path, changed, streamRoom) {
 
 const isRoomPath = path => /^\/rooms\/\d{6}$/.test(path);
 const isMatchPath = path => path.startsWith("/matches/") && idPattern.test(path.slice(9));
+export function gameStreamScope(path) {
+  if (!path.startsWith("/stream/")) return null;
+  const scope = path.slice(7);
+  return isRoomPath(scope) || isMatchPath(scope) ? scope : null;
+}
 
 async function apiResponse(request, env, path, changed, headers = {}, streamRoom) {
   try {
@@ -407,19 +412,24 @@ export class GameStream {
     }
   }
 
+  async upgradeStatus(scope) {
+    if (this.state.getWebSockets().length >= 48) return 429;
+    const room = isRoomPath(scope);
+    const exists = await this.env.DB.prepare(room ? "SELECT 1 FROM server_rooms WHERE room=?" : "SELECT 1 FROM ranked_matches WHERE id=?")
+      .bind(scope.split("/").at(-1)).first();
+    return exists ? 101 : 404;
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === "/change" && request.method === "POST") {
       this.notify(await request.text());
       return new Response(null, {status:204});
     }
-    const scope = url.pathname.slice(7);
-    const room = isRoomPath(scope);
-    if (!room && !isMatchPath(scope)) return new Response(null, {status:404});
-    if (this.state.getWebSockets().length >= 48) return new Response(null, {status:429});
-    const exists = await this.env.DB.prepare(room ? "SELECT 1 FROM server_rooms WHERE room=?" : "SELECT 1 FROM ranked_matches WHERE id=?")
-      .bind(scope.split("/").at(-1)).first();
-    if (!exists) return new Response(null, {status:404});
+    const scope = gameStreamScope(url.pathname);
+    if (!scope) return new Response(null, {status:404});
+    const status = await this.upgradeStatus(scope);
+    if (status !== 101) return new Response(null, {status});
     const [client, server] = Object.values(new WebSocketPair());
     this.state.acceptWebSocket(server);
     server.serializeAttachment({scope, ip:request.headers.get("CF-Connecting-IP")});
@@ -427,6 +437,10 @@ export class GameStream {
   }
 
   async webSocketMessage(socket, message) {
+    if (this.env.GAME_MOVING || this.env.GAME_MOVED_TO) {
+      socket.close(1012, "Game server moved");
+      return;
+    }
     const now = Date.now();
     let rate = this.rates.get(socket);
     if (!rate || now - rate.start >= 1000) this.rates.set(socket, rate = {start:now, count:0});
@@ -473,11 +487,24 @@ export default {
       "Vary": "Origin"
     };
     if (request.method === "OPTIONS") return new Response(null, {status:204, headers});
+    if (env.GAME_MOVING) {
+      return Response.json({error:"Переносим игровой сервер. Попробуй подключиться чуть позже."}, {status:503, headers});
+    }
+    if (env.GAME_MOVED_TO) {
+      const target = new URL(request.url);
+      const destination = new URL(env.GAME_MOVED_TO);
+      target.protocol = destination.protocol;
+      target.host = destination.host;
+      try {return await fetch(new Request(target, request));}
+      catch {
+        return Response.json({error:"Игровой сервер временно недоступен."}, {status:503, headers});
+      }
+    }
     const path = new URL(request.url).pathname;
     const binding = env.GAME_STREAM;
-    if (binding && path.startsWith("/stream/") && request.method === "GET" && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
-      const scope = path.slice(7);
-      if (isRoomPath(scope) || isMatchPath(scope)) return binding.getByName(scope).fetch(request);
+    if (binding && request.method === "GET" && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+      const scope = gameStreamScope(path);
+      if (scope) return binding.getByName(scope).fetch(request);
     }
     return apiResponse(request, env, path, (changed, room) => {
       if (!binding || !ctx) return;

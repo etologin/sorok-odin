@@ -4,6 +4,7 @@ compatibility_date = "2026-11-27"
 
 [vars]
 GAME_ORIGIN = "https://etologin.github.io"
+GAME_MOVED_TO = "https://sorok-odin.tail8cb0f5.ts.net"
 
 [[d1_databases]]
 binding = "DB"
