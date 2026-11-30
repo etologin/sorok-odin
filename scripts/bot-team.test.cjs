@@ -122,3 +122,18 @@ test("the bot takes a decisive trick to stop an opponent reaching 41", () => {
   };
   assert.deepEqual(choose(view), {type:"play", value:"s14"});
 });
+
+test("the bot cashes a safe ace after opponents have twice been allowed to win that suit", () => {
+  const trickFrom = ([seat, ...cards]) => cards.map((card, offset) => ({seat:(seat + offset) % 4, card}));
+  const played = [
+    [1, "s14", "s3", "s7", "s2"], [1, "s4", "s13", "s8", "d2"], [2, "d10", "d14", "d5", "d3"],
+    [3, "c13", "c3", "c4", "c10"], [3, "h12", "h5", "h10", "h3"], [3, "h4", "h13", "c6", "h6"],
+    [1, "d13", "d8", "d9", "d6"], [1, "d4", "s5", "d12", "d11"], [3, "c2", "c5", "c9", "h7"]
+  ].map(trickFrom);
+  const view = {
+    hand:["c14", "c8", "c7", "h14"], trick:trickFrom([1, "c11", "h9", "c12"]),
+    played, turn:0, dealer:0, phase:"play", trump:"c", counts:[4, 3, 3, 3],
+    tricks:[0, 4, 1, 4], bids:[3, 3, 3, 3], scores:[9, 35, 4, 34]
+  };
+  assert.deepEqual(choose(view), {type:"play", value:"c14"});
+});

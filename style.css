@@ -596,6 +596,21 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 }
 .reaction-dock .quiet { padding: 2px; min-height: 32px; font-size: 19px; line-height: 1; }
 .seat-avatar { position: relative; display: inline-flex; flex: 0 0 auto; }
+.avatar-afk {
+  position: absolute;
+  left: 50%;
+  bottom: -3px;
+  z-index: 1;
+  transform: translateX(-50%);
+  padding: 2px 4px;
+  border: 1px solid #ffe1a4;
+  border-radius: 4px;
+  background: #261b0e;
+  color: #ffe1a4;
+  font: 800 10px/1 system-ui, sans-serif;
+  letter-spacing: .04em;
+  white-space: nowrap;
+}
 .avatar-reaction {
   position: absolute;
   top: -100%;

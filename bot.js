@@ -432,7 +432,22 @@ const TableBot = (G => {
     };
   }
 
-  function scorePressure(bids, outcomeValue) {
+  function roleWeights(scores, bids) {
+    const weight = [1, 1, 1, 1];
+    for (const team of [0, 1]) {
+      const leader = scores[team] >= scores[team + 2] ? team : team + 2, helper = partner(leader);
+      const gap = scores[leader] - scores[helper];
+      const priority = Math.min(1, Math.max(0, (gap - 10) / 15));
+      const stake = G.value(bids[helper]);
+      // If the lower score needs its own contract to stay above zero, that contract enables the win.
+      const needsSupport = scores[helper] - stake <= 0 && scores[helper] + stake > 0;
+      weight[leader] = 1 + priority * (needsSupport ? -.20 : .34);
+      weight[helper] = 1 + priority * (needsSupport ? .36 : -.22);
+    }
+    return weight;
+  }
+
+  function scorePressure(bids, outcomeValue, roles) {
     const grades = Array.from({length:16}, (_, mask) => outcomeValue(bids.map((bid, seat) => mask & 1 << seat ? bid : 0)));
     // A contract's impact changes once another contract is made or unreachable.
     const cached = [];
@@ -459,9 +474,66 @@ const TableBot = (G => {
       const goals = impact.map((value, seat) => {
         if (!(possible & 1 << seat)) return 0;
         const stake = 1 + Math.min(1.4, G.value(bids[seat]) / 12);
-        return .40 * stake + .60 * Math.max(.45, Math.min(2.8, total ? 1.4 * Math.sqrt(count * value / total) : 1.4));
+        const urgency = Math.max(.45, Math.min(2.8, total ? 1.4 * Math.sqrt(count * value / total) : 1.4));
+        return (.40 * stake + .60 * urgency) * (roles?.[seat] ?? 1);
       });
       return cached[key] = goals;
+    };
+  }
+
+  function trickTactics(table, cards, bids, trump, samples, weights, totalWeight, roles) {
+    const {turn} = table, friend = partner(turn);
+    const recent = (table.played || []).slice(-4).filter(trick => trick.length === 4);
+    if (!cards.trick.length) {
+      const hint = [0, 0, 0, 0];
+      for (const [index, trick] of recent.entries()) {
+        const lead = suitOf[idOf[trick[0].card]];
+        const played = trick.find(item => item.seat === friend);
+        if (!played) continue;
+        const suit = suitOf[idOf[played.card]], recency = (index + 1) / recent.length;
+        if (trick[0].seat === friend && !(cards.voids[friend] & 1 << lead)) hint[lead] += .55 * recency;
+        else if (suit !== lead && suit !== trump) hint[suit] -= .20 * recency;
+      }
+      return card => hint[suitOf[card]] * roles[friend];
+    }
+
+    const top = leading(cards.trick, trump);
+    const lead = suitOf[cards.trick[0].card];
+    if (top.seat === friend) {
+      const ranks = [0, 0, 0, 0];
+      for (const card of cards.hand) ranks[suitOf[card]] = Math.max(ranks[suitOf[card]], rankOf[card]);
+      return card => suitOf[card] !== lead && suitOf[card] !== trump && ranks[suitOf[card]] <= 8 ? .24 : 0;
+    }
+    const upcoming = [];
+    for (let offset = 1; offset <= 3 - cards.trick.length; offset++) {
+      const seat = (turn + offset) % 4;
+      if (seat % 2 !== turn % 2) upcoming.push(seat);
+    }
+    const left = cards.hand.length;
+    const missed = [];
+    for (const trick of recent) {
+      if (suitOf[idOf[trick[0].card]] !== lead) continue;
+      const winner = G.winner(trick, table.trump);
+      if (winner % 2 !== turn % 2) missed.push(idOf[trick.find(item => item.seat === winner).card]);
+    }
+    const needs = seat => {
+      const needed = bids[seat] - table.tricks[seat];
+      return needed > 0 && needed <= left ? needed : 0;
+    };
+    const rivalNeed = needs(top.seat), ownNeed = needs(turn);
+    const deny = .35 + (rivalNeed ? roles[top.seat] * (rivalNeed === 1 ? 1.6 : .85) : 0)
+      + (ownNeed ? roles[turn] * .65 : 0);
+    return card => {
+      if (!beats(card, top.card, trump)) return 0;
+      const passes = suitOf[card] === lead ? missed.filter(previous => beats(card, previous, trump)).length : 0;
+      const secure = samples.reduce((sum, sample, index) => {
+        const canBeat = upcoming.some(seat => {
+          const hand = sample[seat], follows = hand.some(held => suitOf[held] === lead);
+          return hand.some(held => (!follows || suitOf[held] === lead) && beats(held, card, trump));
+        });
+        return sum + (canBeat ? 0 : weights[index]);
+      }, 0);
+      return secure / totalWeight * (deny + Math.min(2, passes) * .85);
     };
   }
 
@@ -529,9 +601,11 @@ const TableBot = (G => {
     if (phase === "roll") return {type:phase};
     const bids = table.bids.map((bid, i) => bid ?? G.minBid(table.scores[i]));
     const friend = partner(turn), trumpId = G.suits.indexOf(trump);
+    const tactics = model?.teamTactics ?? 0;
     let options = phase === "play" ? G.legal(hand, trick) : [];
     if (phase === "play" && trick.length === 3 && table.tricks[turn] >= bids[turn]
-        && table.tricks[friend] < bids[friend] && G.winner(trick, trump) === friend) {
+        && table.tricks[friend] < bids[friend] && (!tactics || bids[friend] - table.tricks[friend] <= hand.length)
+        && G.winner(trick, trump) === friend) {
       const pass = options.filter(card => G.winner([...trick, {seat:turn, card}], trump) === friend);
       if (pass.length) options = pass;
     }
@@ -565,16 +639,18 @@ const TableBot = (G => {
       return {type:phase, value:options.includes(safe) ? safe : options.at(-1)};
     }
     const score = outcome(table, bids, evaluation);
-    const priorities = model?.scorePressure ? scorePressure(bids, score) : pressure;
+    const roles = tactics ? roleWeights(table.scores, bids) : null;
+    const priorities = model?.scorePressure ? scorePressure(bids, score, roles) : pressure;
     const grade = taken => score(taken) + .14 * (Math.min(bids[turn], taken[turn]) + Math.min(bids[friend], taken[friend]));
     const weights = samples.map(sample => dealWeight(table, cards, sample, model?.tricks));
     const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+    const immediate = tactics ? trickTactics(table, cards, bids, trumpId, samples, weights, totalWeight, roles) : null;
     const value = best(options, card => samples.reduce((sum, sample, i) => {
       const id = idOf[card];
       const result = hand.length <= 2 ? finishValue(table, cards, sample, trumpId, id, grade)
         : grade(simulate(table, cards, sample, trumpId, bids, id, turn, priorities));
       return sum + weights[i] * result;
-    }, 0) / totalWeight - .012 * cardCost(idOf[card], trumpId) + neural(idOf[card]));
+    }, 0) / totalWeight - .012 * cardCost(idOf[card], trumpId) + neural(idOf[card]) + (immediate ? tactics * immediate(idOf[card]) : 0));
     return {type:phase, value};
   }
   function trainingAction(table, weights, aggression, exploration) {

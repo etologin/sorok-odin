@@ -423,7 +423,10 @@
   }
   function avatarForSeat(i) {
     const art = avatarMarkup(ranked || players[i] || !isBot(i, state) && seatNames[i] ? seatAvatars[i] : botAvatars[i]);
-    return `<span class="seat-avatar">${art}<span class="avatar-reaction" data-avatar-reaction="${i}" aria-hidden="true"></span></span>`;
+    const away = serverInfo ? Boolean(serverInfo.seatNames[i]) && !serverInfo.online[i]
+      : !players[i] && (awayUntil[i] || 0) > Date.now();
+    const badge = away ? '<span class="avatar-afk" role="img" aria-label="Игрок отошёл" title="Игрок отошёл">AFK</span>' : "";
+    return `<span class="seat-avatar">${art}<span class="avatar-reaction" data-avatar-reaction="${i}" aria-hidden="true"></span>${badge}</span>`;
   }
   async function makeAvatarPhoto(file) {
     if (file.size > 20 * 1024 * 1024) throw new Error("Выбери фото до 20 МБ.");
@@ -1275,13 +1278,18 @@
   function reactionFace(text) {
     return text === "🫪" ? '<img class="reaction-face" src="assets/reaction-distorted.png" alt="">' : esc(text);
   }
+  function hasCompanyAtTable() {
+    return Boolean(room) && seats.filter(i => players[i] || (awayUntil[i] || 0) > Date.now()).length > 1;
+  }
   function updateSpeech() {
     clearTimeout(speechTimer);
     const layer = $("speech");
     if (!layer || !state) return;
     const now = chatClock ? chatClock.time + performance.now() - chatClock.received : Date.now();
     const latest = new Map(), latestReaction = new Map();
+    const showEmojis = hasCompanyAtTable();
     for (const entry of chat) {
+      if (entry.reaction && !entry.sticker && !showEmojis) continue;
       if (seats.includes(entry.seat) && entry.name === (players[entry.seat] || displayName(entry.seat)) && expires(entry) > now) {
         (entry.reaction ? latestReaction : latest).set(entry.seat, entry);
       }
@@ -1304,7 +1312,7 @@
     function expires(entry) {return entry.time + (entry.sticker ? 6000 : entry.reaction ? 3000 : 5000);}
   }
   function sendReaction(text, sticker) {
-    if (seat === null || waitingForState || !state) return false;
+    if (seat === null || waitingForState || !state || !sticker && !hasCompanyAtTable()) return false;
     if (mode === "guest" || network?.cloud) return network?.send(sticker ? {kind:"sticker", id:sticker} : {kind:"reaction", text});
     const last = chat.findLast(entry => entry.seat === seat && entry.reaction);
     return Date.now() - (last?.time ?? 0) > 650 && addChat(players[seat], seat, text, true, sticker);
@@ -1784,7 +1792,6 @@
       <div class="game-stage">
       <div class="felt">${trump}${players.map((_,i) => {
         const bot = isBot(i, g);
-        const away = (serverInfo ? !serverInfo.online[i] : players[i] === null) && !bot;
         const role = seat === null ? (bot ? "Бот" : "Игрок") : i === seat ? "Твоя рука"
           : (relative(i) === 2 ? "Напарник" : "Соперник") + (bot ? " · бот" : "");
         const acting = i === g.turn && playingPhase(g);
@@ -1792,7 +1799,7 @@
           <div class="seat-person">${avatarForSeat(i)}<div class="seat-info">
             <div class="seat-name"><strong title="${esc(displayName(i))}">${esc(i === seat ? "Ты" : displayName(i))}</strong>
               <span class="seat-score${g.scores[i] >= 30 ? " score-high" : ""}" title="Очки" aria-label="${g.scores[i]} очков">${g.scores[i]}</span></div>
-            <div class="seat-role"><small>${role}${away ? " · отошёл" : ""}</small>
+            <div class="seat-role"><small>${role}</small>
               ${room && players[i] ? `<span class="voice-indicators" data-voice-seat="${i}"></span>` : ""}</div></div></div>
           ${i === g.dealer || acting ? `<div class="seat-context">
             ${i === g.dealer ? '<small class="dealer-badge">Раздаёт</small>' : ""}
@@ -1811,7 +1818,7 @@
         <div class="turn-area">
         <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>
         ${g.dice ? tools : ""}</div>
-        ${room && seat !== null ? reactionDock : ""}
+        ${seat !== null && hasCompanyAtTable() ? reactionDock : ""}
         ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;
     on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}<div class="score-history">${scoreHistory()}</div>
       ${mode === "guest" && room ? button("syncGame", "Обновить стол", "quiet") : ""}`));
