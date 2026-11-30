@@ -7,7 +7,8 @@ const Game = require("../game.js");
 const Bot = require("../bot.js");
 
 const [generator, ...flags] = process.argv.slice(2);
-if (!generator) throw new Error("Usage: node scripts/check-neural-selfplay.cjs <compiled simulator> [--score-play]");
+if (!generator) throw new Error("Usage: node scripts/check-neural-selfplay.cjs <compiled simulator> [--score-play|--partnership]");
+const featureCount = flags.includes("--partnership") ? 172 : 156;
 
 const names = ["A", "B", "C", "D"];
 let decisions = 0;
@@ -27,7 +28,9 @@ for (let index = 0; index < 30; index++) {
     } else if (kind === "A") {
       const [seat, phase, action, ...features] = data;
       assert.equal(seat, game.turn);
-      assert.deepEqual(features, Array.from(Bot.teamFeatures(Game.view(game, seat))));
+      const view = Game.view(game, seat);
+      assert.equal(Object.hasOwn(view, "hands"), false);
+      assert.deepEqual(features, Array.from(Bot.teamFeatures(view, undefined, featureCount)));
       const type = ["trump", "bid", "play"][phase];
       const value = phase === 0 ? Game.suits[action - 52] : phase === 1 ? action - 55 : Game.deck[action];
       assert(Game.act(game, seat, {type, value}));

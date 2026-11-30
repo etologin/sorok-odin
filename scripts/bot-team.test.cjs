@@ -40,6 +40,7 @@ test("changing hidden cards does not change a bot's decision", () => {
     assert.equal(Object.hasOwn(view, "hands"), false);
     const same = Game.view(other, other.turn);
     assert.deepEqual(Bot.teamFeatures(view), Bot.teamFeatures(same));
+    assert.deepEqual(Bot.teamFeatures(view, undefined, 172), Bot.teamFeatures(same, undefined, 172));
     const decision = choose(view);
     assert.deepEqual(decision, choose(same));
     assert(Game.act(game, game.turn, decision));
@@ -58,6 +59,18 @@ test("changing hidden cards does not change a bot's decision", () => {
     }
   }
   check();
+});
+
+test("partnership inputs encode public leads, discards and the support contract needed to stay positive", () => {
+  const trickFrom = ([seat, ...cards]) => cards.map((card, offset) => ({seat:(seat + offset) % 4, card}));
+  const view = {
+    hand:["c14", "s4"], turn:0, dealer:1, phase:"play", trump:"s", trick:[{seat:3, card:"s2"}],
+    played:[
+      [2, "d6", "d10", "d2", "d3"], [3, "h12", "h2", "h3", "c4"], [3, "c11", "c2", "c6", "c3"]
+    ].map(trickFrom), tricks:[0, 0, 0, 3], bids:[3, 3, 3, 3], scores:[38, 31, 1, 14]
+  };
+  const actual = Bot.teamFeatures(view, undefined, 172);
+  assert.deepEqual([...actual.slice(156)], [0, 0, 0, 1, 2, 0, 0, 0, 4, 0, 0, 0, -15, 7, 15, -7]);
 });
 
 test("the public card memory records completed tricks, the table, and failures to follow suit", () => {

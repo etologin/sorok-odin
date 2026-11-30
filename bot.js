@@ -99,8 +99,8 @@ const TableBot = (G => {
     return {hand, voids, remaining, trick, pool, revealed};
   }
 
-  function teamFeatures(table, cards = publicCards(table)) {
-    const features = new Int8Array(156);
+  function teamFeatures(table, cards = publicCards(table), featureCount = 156) {
+    const features = new Int8Array(featureCount);
     for (const card of cards.hand) features[card] = 16;
     for (let card = 0; card < G.deck.length; card++) {
       if (!(cards.remaining[suitOf[card]] & bitOf[card])) features[52 + card] = 16;
@@ -123,6 +123,7 @@ const TableBot = (G => {
     if (cards.trick.length) features[148 + suitOf[cards.trick[0].card]] = 16;
     features[152 + ["trump", "bid", "play"].indexOf(table.phase)] = 16;
     features[155] = cards.trick.length * 4;
+    if (featureCount === 172 && table.phase === "play") encodePartnership(table, cards, features);
     return features;
   }
 
@@ -131,7 +132,7 @@ const TableBot = (G => {
     if (!strength || table.phase === "play" && table.hand.length <= 2) return () => 0;
     const {weights} = network;
     let offset = 0;
-    let inputs = Float32Array.from(teamFeatures(table, cards), value => value / 16);
+    let inputs = Float32Array.from(teamFeatures(table, cards, network.featureCount), value => value / 16);
     for (const size of [128, 96, 64]) {
       const outputs = new Float32Array(size);
       for (let i = 0; i < size; i++) {
@@ -432,19 +433,43 @@ const TableBot = (G => {
     };
   }
 
-  function roleWeights(scores, bids) {
-    const weight = [1, 1, 1, 1];
+  function partnershipRoles(scores, bids) {
+    const weights = [1, 1, 1, 1], priorities = [0, 0, 0, 0];
     for (const team of [0, 1]) {
       const leader = scores[team] >= scores[team + 2] ? team : team + 2, helper = partner(leader);
       const gap = scores[leader] - scores[helper];
-      const priority = Math.min(1, Math.max(0, (gap - 10) / 15));
+      const priority = Math.min(15, Math.max(0, gap - 10));
       const stake = G.value(bids[helper]);
       // If the lower score needs its own contract to stay above zero, that contract enables the win.
       const needsSupport = scores[helper] - stake <= 0 && scores[helper] + stake > 0;
-      weight[leader] = 1 + priority * (needsSupport ? -.20 : .34);
-      weight[helper] = 1 + priority * (needsSupport ? .36 : -.22);
+      priorities[leader] = needsSupport ? -priority : priority;
+      priorities[helper] = -priorities[leader];
+      weights[leader] = 1 + priority / 15 * (needsSupport ? -.20 : .34);
+      weights[helper] = 1 + priority / 15 * (needsSupport ? .36 : -.22);
     }
-    return weight;
+    return {weights, priorities};
+  }
+
+  function encodePartnership(table, cards, features) {
+    // The additional inputs encode the public signals from the last four tricks.
+    const {turn} = table, friend = partner(turn);
+    const recent = (table.played || []).slice(-4).filter(trick => trick.length === 4);
+    const trump = G.suits.indexOf(table.trump);
+    const highest = [0, 0, 0, 0];
+    for (const card of cards.hand) highest[suitOf[card]] = Math.max(highest[suitOf[card]], card);
+    for (const [index, trick] of recent.entries()) {
+      const lead = suitOf[idOf[trick[0].card]];
+      const discard = suitOf[idOf[trick.find(item => item.seat === friend).card]];
+      if (trick[0].seat === friend && !(cards.voids[friend] & 1 << lead)) features[156 + lead] += index + 1;
+      else if (discard !== lead && discard !== trump) features[160 + discard] += index + 1;
+      const winner = G.winner(trick, table.trump);
+      const winningCard = idOf[trick.find(item => item.seat === winner).card];
+      if (winner % 2 !== turn % 2 && suitOf[winningCard] === lead && highest[lead] > winningCard) {
+        features[164 + lead] += 4;
+      }
+    }
+    const {priorities} = partnershipRoles(table.scores, table.bids);
+    for (let index = 0; index < 4; index++) features[168 + index] = priorities[(turn + index) % 4];
   }
 
   function scorePressure(bids, outcomeValue, roles) {
@@ -639,7 +664,7 @@ const TableBot = (G => {
       return {type:phase, value:options.includes(safe) ? safe : options.at(-1)};
     }
     const score = outcome(table, bids, evaluation);
-    const roles = tactics ? roleWeights(table.scores, bids) : null;
+    const roles = tactics ? partnershipRoles(table.scores, bids).weights : null;
     const priorities = model?.scorePressure ? scorePressure(bids, score, roles) : pressure;
     const grade = taken => score(taken) + .14 * (Math.min(bids[turn], taken[turn]) + Math.min(bids[friend], taken[friend]));
     const weights = samples.map(sample => dealWeight(table, cards, sample, model?.tricks));
