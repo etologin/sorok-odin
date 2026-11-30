@@ -19,3 +19,11 @@ simple = { limit = 12, period = 60 }
 name = "ROOM_LIMIT"
 namespace_id = "4103"
 simple = { limit = 20, period = 60 }
+
+[[durable_objects.bindings]]
+name = "GAME_STREAM"
+class_name = "GameStream"
+
+[[migrations]]
+tag = "game-stream-v1"
+new_sqlite_classes = ["GameStream"]

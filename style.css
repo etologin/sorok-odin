@@ -893,3 +893,8 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .game-screen .voice-controls .quiet { padding-inline: 6px; }
 }
 .apk-version { display: block; margin-top: 10px; }
+.custom-game-form{display:grid;gap:10px}
+.custom-game-form label{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.custom-game-form input[type="number"]{width:84px;min-height:42px;padding:6px 10px;border:1px solid #779386;border-radius:8px;background:#102e26;color:var(--ink)}
+.custom-game-form .custom-rating{justify-content:flex-start;margin-top:6px}
+.custom-rating input{width:20px;height:20px;accent-color:var(--gold)}

@@ -37,10 +37,10 @@ const FortyOne = (() => {
     const hands = Array.from({length: 4}, (_, i) => shuffled.slice(i * 13, i * 13 + 13).sort(compareCards));
     return round(old, dealer, hands);
   }
-  function startDice() {
+  function startDice(scores = [0,0,0,0]) {
     const turn = randomBelow(4);
     const order = Array.from({length:4}, (_, i) => (turn + i) % 4);
-    return {...round(null, null, [[], [], [], []]), turn, phase:"roll",
+    return {...round(null, null, [[], [], [], []]), scores:[...scores], turn, phase:"roll",
       dice:{order, rolls:[null, null, null, null], last:null, round:1}};
   }
   function diceLeaders(dice) {
@@ -51,7 +51,7 @@ const FortyOne = (() => {
   function finishDice(g) {
     if (g.pause || g.phase !== "roll-result") return;
     const leaders = diceLeaders(g.dice);
-    if (leaders.length === 1) Object.assign(g, deal(null, leaders[0]), {dice:null});
+    if (leaders.length === 1) Object.assign(g, deal(null, leaders[0]), {dice:null, scores:g.scores});
     else {
       g.turn = leaders[0];
       g.phase = "roll";

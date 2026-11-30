@@ -3,6 +3,7 @@ const RoomAccounts = (() => {
   const service = document.querySelector('meta[name="accounts-endpoint"]')?.content.trim();
   const key = "41-account-session";
   const isStickerId = id => typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+  const streams = new Map();
   let profile = null, token, profileRevision = 0;
   try {token = localStorage.getItem(key);} catch {}
 
@@ -20,8 +21,89 @@ const RoomAccounts = (() => {
     profile = null;
   }
 
+  function apiError(status, payload) {
+    const error = new Error(payload?.error || "Сервис аккаунтов временно недоступен.");
+    error.status = status;
+    error.code = payload?.code;
+    return error;
+  }
+
+  function gameStream(path, changed) {
+    if (!service || typeof WebSocket !== "function") return null;
+    streams.get(path)?.close();
+    const url = new URL(service + "/stream" + path);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    const pending = new Map();
+    let socket, timer, handshake, failures = 0, sequence = 0, stopped = false;
+
+    function connect() {
+      if (stopped || socket || document.hidden || navigator.onLine === false) return;
+      clearTimeout(timer);
+      const next = socket = new WebSocket(url);
+      let opened = false;
+      handshake = setTimeout(() => next.close(), 5000);
+      next.onopen = () => {
+        clearTimeout(handshake);
+        opened = true;
+        failures = 0;
+        changed(null);
+      };
+      next.onmessage = ({data}) => {
+        let message;
+        try {message = JSON.parse(data);} catch {return;}
+        if (message.changed) changed(message.changed);
+        else pending.get(message.id)?.finish(message.status, message.payload);
+      };
+      next.onclose = () => {
+        if (next !== socket) return;
+        socket = null;
+        clearTimeout(handshake);
+        for (const request of pending.values()) request.finish(503);
+        if (!stopped) {
+          timer = setTimeout(connect, Math.min(60000, 2000 * 2 ** failures++) + Math.random() * 1000);
+          if (opened) changed(null);
+        }
+      };
+    }
+
+    const stream = {
+      get connected() {return socket?.readyState === WebSocket.OPEN;},
+      request(path, body, token, timeout) {
+        return new Promise((resolve, reject) => {
+          const id = ++sequence;
+          const deadline = setTimeout(() => {finish(503); socket?.close();}, timeout ?? 8000);
+          function finish(status, payload) {
+            clearTimeout(deadline);
+            pending.delete(id);
+            if (status >= 200 && status < 300) resolve(payload);
+            else reject(apiError(status, payload));
+          }
+          pending.set(id, {finish});
+          try {socket.send(JSON.stringify({id, path, body, token}));} catch {finish(503);}
+        });
+      },
+      close() {
+        stopped = true;
+        clearTimeout(timer);
+        clearTimeout(handshake);
+        document.removeEventListener("visibilitychange", connect);
+        window.removeEventListener("online", connect);
+        socket?.close();
+        for (const request of pending.values()) request.finish(503);
+        if (streams.get(path) === stream) streams.delete(path);
+      }
+    };
+    streams.set(path, stream);
+    document.addEventListener("visibilitychange", connect);
+    window.addEventListener("online", connect);
+    connect();
+    return stream;
+  }
+
   async function call(path, body, authenticated = true, options = {}) {
     if (!service) throw new Error("Аккаунты пока недоступны.");
+    const stream = streams.get(options.stream ?? path);
+    if (stream?.connected && body?.kind !== "create") return stream.request(path, body, authenticated ? token : undefined, options.timeout);
     const headers = {};
     if (authenticated && token) headers.Authorization = "Bearer " + token;
     const file = body instanceof Blob;
@@ -35,10 +117,7 @@ const RoomAccounts = (() => {
       });
       const payload = await response.json().catch(() => null);
       if (response.ok && payload) return payload;
-      const error = new Error(payload?.error || "Сервис аккаунтов временно недоступен.");
-      error.status = response.status;
-      error.code = payload?.code;
-      throw error;
+      throw apiError(response.status, payload);
     } catch (error) {
       if (error.status) throw error;
       throw new Error("Связь с сервисом аккаунтов прервалась. Попробуй ещё раз.");
@@ -62,6 +141,7 @@ const RoomAccounts = (() => {
 
   return {
     enabled:Boolean(service),
+    gameStream,
     get profile() {return profile;},
     get signedIn() {return Boolean(token);},
     refresh,
@@ -121,8 +201,8 @@ const RoomAccounts = (() => {
     closeTable(room, key) {return call("/tables/close", {room, key}, false);},
     async ticket(room) {return (await call("/ticket", {room})).ticket;},
     createMatch(body) {return call("/matches", body);},
-    match(id, watch) {return call("/matches/" + id, undefined, !watch);},
-    move(id, body) {return call("/matches/" + id, body);},
+    match(id, watch, room) {return call("/matches/" + id, undefined, !watch, {stream:room ? "/rooms/" + room : undefined});},
+    move(id, body, room) {return call("/matches/" + id, body, true, {stream:room ? "/rooms/" + room : undefined});},
     async seat(id, ticket) {return (await call("/matches/" + id + "/seat", {ticket})).seat;}
   };
 })();

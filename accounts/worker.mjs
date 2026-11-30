@@ -150,14 +150,15 @@ function getMatch(db, id) {
   return db.prepare("SELECT * FROM ranked_matches WHERE id = ?").bind(id).first();
 }
 
-async function restoreMatch(db, id, account) {
+async function restoreMatch(db, id, account, room) {
   if (!account) return null;
   const restored = await db.prepare(`INSERT INTO ranked_matches
     (id, room, host_seat, roster, names, game, version, collect_at, winner)
     SELECT id, room, host_seat, roster, names, game, version + 1, collect_at, winner
     FROM ranked_match_checkpoints
     WHERE id = ? AND saved_at > ? AND EXISTS (SELECT 1 FROM json_each(roster) WHERE value = ?)
-    ON CONFLICT(id) DO NOTHING RETURNING *`).bind(id, Date.now() - checkpointTtl, account.id).first();
+      AND (? IS NULL OR room = ?)
+    ON CONFLICT(id) DO NOTHING RETURNING *`).bind(id, Date.now() - checkpointTtl, account.id, room ?? null, room ?? null).first();
   return restored ?? await getMatch(db, id);
 }
 
@@ -182,7 +183,7 @@ function matchView(match, game, seat, names) {
   return {seat, version:match.version, hostSeat:match.host_seat, players:names, state:Game.view(game, seat)};
 }
 
-async function readMatch(db, match, account, body) {
+async function readMatch(db, match, account, body, changed) {
   const names = JSON.parse(match.names);
   const index = JSON.parse(match.roster).indexOf(account?.id);
   const seat = index < 0 ? null : index;
@@ -191,7 +192,7 @@ async function readMatch(db, match, account, body) {
   if (seat !== null && timedPhase(game) && match.collect_at <= Date.now()) {
     if (game.phase === "roll-result") Game.finishDice(game);
     else Game.collect(game, names);
-    if (await matchUpdate(db, match, game)) match.version++;
+    if (await matchUpdate(db, match, game)) {match.version++; changed(match.room);}
     else return latestView(db, match.id, seat, names);
     return matchView(match, game, seat, names);
   }
@@ -211,6 +212,7 @@ async function readMatch(db, match, account, body) {
   }
   if (await matchUpdate(db, match, updated)) {
     match.version++;
+    changed(match.room);
     return matchView(match, updated, seat, names);
   }
   return latestView(db, match.id, seat, names);
@@ -248,7 +250,7 @@ async function updateTable(db, env, request, close) {
   return {ok:true};
 }
 
-async function endpoint(request, env, path) {
+async function endpoint(request, env, path, changed, streamRoom) {
   const db = env.DB;
   const {method} = request;
   const serverRoom = path.match(/^\/rooms\/(\d{6})$/);
@@ -258,7 +260,7 @@ async function endpoint(request, env, path) {
     const identity = await tokenHash(body.token);
     const account = ["create", "join", "account"].includes(body.kind) ? await authorize(request, db, false) : null;
     if (body.kind === "create" || body.kind === "join") await rateLimit(env.ROOM_LIMIT, "rooms:" + (request.headers.get("CF-Connecting-IP") || "unknown"));
-    return serveRoom(db, serverRoom[1], body, identity, account);
+    return serveRoom(db, serverRoom[1], body, identity, account, () => changed(path));
   }
   if (method === "GET" && path === "/tournaments/leaders") return listTournamentLeaders(db);
   if (method === "GET" && ["/tournaments", "/tournaments/history"].includes(path)) {
@@ -336,9 +338,9 @@ async function endpoint(request, env, path) {
   if (matchRoute && idPattern.test(matchRoute[1]) && ["GET", "POST"].includes(method)) {
     const [ , id, seatPath] = matchRoute;
     const account = await authorize(request, db, method !== "GET" || Boolean(seatPath));
-    const match = await getMatch(db, id) ?? await restoreMatch(db, id, account);
-    if (!match) throw new ApiError(404, "Партия не найдена.");
-    if (!seatPath) return readMatch(db, match, account, method === "POST" ? await jsonBody(request) : null);
+    const match = await getMatch(db, id) ?? await restoreMatch(db, id, account, streamRoom);
+    if (!match || streamRoom && match.room !== streamRoom) throw new ApiError(404, "Партия не найдена.");
+    if (!seatPath) return readMatch(db, match, account, method === "POST" ? await jsonBody(request) : null, room => changed(path, room));
     const roster = JSON.parse(match.roster);
     if (method !== "POST" || roster[match.host_seat] !== account.id) throw new ApiError(403, "Доступно ведущему.");
     const {ticket} = await jsonBody(request);
@@ -375,8 +377,91 @@ async function endpoint(request, env, path) {
   throw new ApiError(404, "Страница не найдена.");
 }
 
+const isRoomPath = path => /^\/rooms\/\d{6}$/.test(path);
+const isMatchPath = path => path.startsWith("/matches/") && idPattern.test(path.slice(9));
+
+async function apiResponse(request, env, path, changed, headers = {}, streamRoom) {
+  try {
+    const result = await endpoint(request, env, path, changed, streamRoom);
+    if (!(result instanceof Response)) return Response.json(result, {headers});
+    for (const [name, value] of Object.entries(headers)) if (!result.headers.has(name)) result.headers.set(name, value);
+    return result;
+  } catch (error) {
+    if (error instanceof ApiError) return Response.json({error:error.message}, {status:error.status, headers});
+    console.error("Account service request failed", error.message);
+    return Response.json({error:"Сервис аккаунтов временно недоступен."}, {status:503, headers});
+  }
+}
+
+export class GameStream {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.rates = new WeakMap();
+  }
+
+  notify(path, sender) {
+    const message = JSON.stringify({changed:path});
+    for (const socket of this.state.getWebSockets()) {
+      if (socket !== sender) try {socket.send(message);} catch {}
+    }
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/change" && request.method === "POST") {
+      this.notify(await request.text());
+      return new Response(null, {status:204});
+    }
+    const scope = url.pathname.slice(7);
+    const room = isRoomPath(scope);
+    if (!room && !isMatchPath(scope)) return new Response(null, {status:404});
+    if (this.state.getWebSockets().length >= 48) return new Response(null, {status:429});
+    const exists = await this.env.DB.prepare(room ? "SELECT 1 FROM server_rooms WHERE room=?" : "SELECT 1 FROM ranked_matches WHERE id=?")
+      .bind(scope.split("/").at(-1)).first();
+    if (!exists) return new Response(null, {status:404});
+    const [client, server] = Object.values(new WebSocketPair());
+    this.state.acceptWebSocket(server);
+    server.serializeAttachment({scope, ip:request.headers.get("CF-Connecting-IP")});
+    return new Response(null, {status:101, webSocket:client});
+  }
+
+  async webSocketMessage(socket, message) {
+    const now = Date.now();
+    let rate = this.rates.get(socket);
+    if (!rate || now - rate.start >= 1000) this.rates.set(socket, rate = {start:now, count:0});
+    if (++rate.count > 10 || typeof message !== "string" || message.length > 12288) {
+      socket.close(1008, "Game request limit");
+      return;
+    }
+    let value;
+    try {value = JSON.parse(message);} catch {return;}
+    if (!value || !Number.isSafeInteger(value.id)) return;
+    const {id, path, body, token} = value;
+    const {scope, ip} = socket.deserializeAttachment();
+    const room = isRoomPath(scope);
+    let status = 400, payload = {error:"Проверь данные запроса."};
+    if (typeof path === "string" && (path === scope || room && isMatchPath(path)) &&
+        (!isRoomPath(path) || body && body.kind !== "create")) {
+      const headers = {};
+      if (typeof token === "string" && tokenPattern.test(token)) headers.Authorization = "Bearer " + token;
+      if (ip) headers["CF-Connecting-IP"] = ip;
+      const request = new Request("https://game-stream.invalid" + path, body === undefined ? {headers}
+        : {method:"POST", headers, body:JSON.stringify(body)});
+      const response = await apiResponse(request, this.env, path, changed => this.notify(changed, socket), {}, room ? scope.slice(7) : undefined);
+      status = response.status;
+      payload = await response.json();
+    }
+    try {socket.send(JSON.stringify({id, status, payload}));} catch {}
+  }
+
+  webSocketClose(socket, code) {
+    if (code !== 1006) socket.close();
+  }
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const origin = request.headers.get("Origin");
     if (origin !== env.GAME_ORIGIN) return new Response(null, {status:403});
     const headers = {
@@ -388,19 +473,18 @@ export default {
       "Vary": "Origin"
     };
     if (request.method === "OPTIONS") return new Response(null, {status:204, headers});
-    try {
-      const result = await endpoint(request, env, new URL(request.url).pathname);
-      if (result instanceof Response) {
-        for (const [name, value] of Object.entries(headers)) {
-          if (!result.headers.has(name)) result.headers.set(name, value);
-        }
-        return result;
-      }
-      return Response.json(result, {headers});
-    } catch (error) {
-      if (error instanceof ApiError) return Response.json({error:error.message}, {status:error.status, headers});
-      console.error("Account service request failed", error.message);
-      return Response.json({error:"Сервис аккаунтов временно недоступен."}, {status:503, headers});
+    const path = new URL(request.url).pathname;
+    const binding = env.GAME_STREAM;
+    if (binding && path.startsWith("/stream/") && request.method === "GET" && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+      const scope = path.slice(7);
+      if (isRoomPath(scope) || isMatchPath(scope)) return binding.getByName(scope).fetch(request);
     }
+    return apiResponse(request, env, path, (changed, room) => {
+      if (!binding || !ctx) return;
+      const scopes = roomPattern.test(room) ? [changed, "/rooms/" + room] : [changed];
+      for (const scope of scopes) ctx.waitUntil(binding.getByName(scope).fetch("https://game-stream.invalid/change", {
+        method:"POST", body:changed
+      }).catch(() => {}));
+    }, headers);
   }
 };

@@ -656,6 +656,12 @@
     screen.innerHTML = `<section class="panel"><h2>Подключение…</h2><p id="netMsg" class="notice" role="status">Открываем стол…</p>${button("cancel","Отмена","secondary")}</section>`;
     on("cancel", () => {forgetSession(); setup();});
     network = ServerRoom.connect(code, {...identity,kind:create ? "create" : "join"}, {
+      change(path) {
+        if (ranked && (path === null || path === "/matches/" + ranked.id)) {
+          ranked.changed = true;
+          wakeRanked();
+        }
+      },
       update(message) {
         const previousSeat = seat;
         serverInfo = message;
@@ -683,7 +689,7 @@
         waitingForState = false;
         if (previousSeat !== seat) selectedCard = selectedDecision = null;
         const signature = JSON.stringify([seat,revision,players,seatAvatars,seating,botsEnabled,accountSeats,reseating,seatSwap,
-          serverInfo.manages,serverInfo.online,serverInfo.bots,serverInfo.free,networkStatus]);
+          serverInfo.manages,serverInfo.online,serverInfo.bots,serverInfo.free,serverInfo.rated,serverInfo.startScores,networkStatus]);
         const repaint = signature !== painted;
         painted = signature;
         if (message.rankedId) {
@@ -961,6 +967,7 @@
     if (!panel) return;
     const checked = checkedAccounts();
     const full = serverInfo ? serverInfo.online.every(Boolean) : players.every(Boolean);
+    const useRating = serverInfo?.rated !== false;
     const ready = seats.every(i => checked[i]);
     const missing = seats.filter(i => players[i] && !checked[i]).map(i => players[i]);
     const status = full && ready ? "Все четыре аккаунта подтверждены."
@@ -968,9 +975,9 @@
       : "Для рейтинговой партии нужны четыре разных аккаунта.";
     const needsAccount = seat !== null && !checked[seat] && !A.signedIn;
     const needsCheck = seat !== null && !checked[seat] && A.signedIn;
-    panel.innerHTML = `<p class="muted" role="status">${esc(status)}</p>
-      ${needsAccount ? button("rankSignIn", "Войти в аккаунт", "quiet") : ""}
-      ${needsCheck ? button("rankRetry", "Проверить мой аккаунт", "quiet") : ""}
+    panel.innerHTML = `<p class="muted" role="status">${useRating ? esc(status) : "Партия без рейтинга."}</p>
+      ${useRating && needsAccount ? button("rankSignIn", "Войти в аккаунт", "quiet") : ""}
+      ${useRating && needsCheck ? button("rankRetry", "Проверить мой аккаунт", "quiet") : ""}
       ${rankStartError ? `<p class="notice" role="status">${esc(rankStartError)}</p>` : ""}`;
     on("rankSignIn", () => openAccount());
     on("rankRetry", () => {
@@ -983,8 +990,8 @@
       badge.classList.toggle("account-verified", Boolean(verified));
     }
     if ($("start")) {
-      $("start").disabled = rankStarting || (full ? !ready : !botsEnabled);
-      $("start").textContent = rankStarting ? "Запускаем…" : full ? "Начать рейтинговую партию" : "Начать партию";
+      $("start").disabled = waitingForState || rankStarting || (full ? useRating && !ready : !botsEnabled);
+      $("start").textContent = rankStarting ? "Запускаем…" : full && useRating ? "Начать рейтинговую партию" : "Начать партию";
     }
     if ($("seating")) $("seating").disabled = rankStarting;
   }
@@ -1030,6 +1037,7 @@
   function stopRanked() {
     if (!ranked) return;
     clearInterval(ranked.timer);
+    ranked.stream?.close();
     document.removeEventListener("visibilitychange", wakeRanked);
     window.removeEventListener("online", wakeRanked);
     ranked = null;
@@ -1068,10 +1076,11 @@
     const idle = now - match.lastChange;
     let delay;
     if (!game.pause && ["trick", "roll-result"].includes(game.phase)) delay = match.watch ? 3500 : 1400;
+    else if (network?.connected || match.stream?.connected) delay = 25000;
     else if (game.pause || idle > 90000) delay = 15000;
     else if (idle > 20000) delay = 6500;
     else delay = game.turn === result.seat || match.watch ? 4200 : 1900;
-    match.nextPoll = now + delay;
+    match.nextPoll = match.changed ? 0 : now + delay;
     match.failures = 0;
     match.error = "";
     if (!changed) return;
@@ -1107,8 +1116,18 @@
     if (ranked !== match || match.reading || match.sending || state?.phase === "over" || document.hidden
         || navigator.onLine === false || performance.now() < match.nextPoll) return;
     match.reading = true;
+    match.changed = false;
     const version = match.version;
-    try {applyRanked(match, await A.match(match.id, match.watch));}
+    try {
+      const result = await A.match(match.id, match.watch, network?.cloud ? room : undefined);
+      if (ranked !== match) return;
+      if (!network?.cloud && !match.stream) match.stream = A.gameStream("/matches/" + match.id, () => {
+        if (ranked !== match) return;
+        match.changed = true;
+        wakeRanked();
+      });
+      applyRanked(match, result);
+    }
     catch (error) {if (match.version === version) rankError(match, error);}
     finally {match.reading = false;}
   }
@@ -1116,8 +1135,9 @@
     const match = ranked;
     if (!match || match.sending || match.error || navigator.onLine === false || seat === null || !state) return;
     match.sending = true;
+    match.changed = false;
     const version = match.version;
-    try {applyRanked(match, await A.move(match.id, {type, value, version}));}
+    try {applyRanked(match, await A.move(match.id, {type, value, version}, network?.cloud ? room : undefined));}
     catch (error) {if (match.version === version) rankError(match, error);}
     finally {match.sending = false;}
   }
@@ -1510,17 +1530,33 @@
   }
   function displayName(i) {return (ranked && serverInfo?.seatNames[i]) || ranked?.names?.[i] || players[i] || state?.pause?.players[i]
     || (isBot(i, state) ? bots[i] : seatNames[i] || `Место ${i+1}`);}
+  function openCustomGame() {
+    const scores = serverInfo.startScores ?? [0,0,0,0];
+    showModal(`<h2>Своя игра</h2><form id="customGameForm" class="custom-game-form">
+      <p class="muted">Начальные очки игроков</p>
+      ${seats.map(i => `<label>${esc(displayName(i))}<input name="score" type="number" inputmode="text" min="-999" max="40" step="1" value="${scores[i]}" required></label>`).join("")}
+      <label class="custom-rating"><input name="rated" type="checkbox" ${serverInfo.rated !== false ? "checked" : ""}> С рейтингом</label>
+      <p class="muted">Рейтинг начисляется за партию с четырьмя разными аккаунтами.</p>
+      <button class="primary" type="submit">Сохранить</button></form>`);
+    $("customGameForm").onsubmit = event => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      if (network?.cloud && serverInfo?.owner && !state && !ranked && network.send({kind:"custom", rated:form.has("rated"), scores:form.getAll("score").map(Number)})) dialog.close();
+    };
+  }
   function lobby() {
     const seatingChoice = managesTable() ? `<label>Рассадка<select id="seating">
       <option value="random" ${seating === "random" ? "selected" : ""}>Случайная</option>
       <option value="choose" ${seating === "choose" ? "selected" : ""}>Выбор мест</option></select></label>` : "";
+    const showStartingScore = serverInfo?.startScores?.some(score => score !== 0);
     const seatChoices = players.map((name, i) => {
       const label = `Место ${i + 1}`;
       const desc = !name ? (isBot(i, null) ? "Бот" : "Свободно") : i === seat ? "Ты" : "За столом";
       const choose = seating === "choose" && !waitingForState && canTakeSeat(i, null);
       const swap = seating === "choose" && reseating && !seatSwap && seat !== null && i !== seat && name && !waitingForState;
       return `<li><div class="member-profile">${avatarForSeat(i)}<div><small>${label}</small><strong>${esc(name || displayName(i))}</strong>
-        ${A.enabled && name ? `<small data-rank-seat="${i}"></small>` : ""}</div>
+        ${showStartingScore ? `<small>Начальные очки ${serverInfo.startScores[i]}</small>` : ""}
+        ${A.enabled && name && serverInfo?.rated !== false ? `<small data-rank-seat="${i}"></small>` : ""}</div>
         ${name ? `<span class="voice-indicators" data-voice-seat="${i}"></span>` : ""}</div>
         <div class="seat-options"><small>${desc}</small>${choose || swap ? `<button data-seat-choice="${i}" class="quiet">${swap ? "Обмен" : "Выбрать"}</button>` : ""}</div></li>`;
     }).join("");
@@ -1534,11 +1570,13 @@
       <div class="lobby-settings">${seatingChoice}
       <p class="muted">${seating === "random" ? "Места распределятся при старте." : "Места 1 и 3 играют против 2 и 4."}</p>
       ${swapNotice}
+      ${serverInfo?.owner ? button("customGame", "Своя игра", "secondary") : ""}
       <p class="muted">${managesTable() ? (botsEnabled ? "Если игроков меньше четырёх, свободные места займут боты." : "Боты выключены. За столом должно быть четверо.") : "Ждём начала партии."}</p>
       ${statusMarkup()}${managesTable() && seat !== null ? button("start","Начать партию") : takeSeatButton()}
       ${A.enabled ? '<div class="rank-lobby" id="rankLobby"></div>' : ""}
       <div class="actions">${roomButtons()}${button("leave","Выйти из комнаты","quiet")}</div>${voicePanel()}</div></section>`;
     on("start", start); on("leave", leave);
+    on("customGame", openCustomGame);
     if ($("start")) $("start").disabled = waitingForState || !botsEnabled && !players.every(Boolean);
     if ($("seating")) $("seating").onchange = event => {
       if (network?.cloud) network.send({kind:"settings", seating:event.target.value});

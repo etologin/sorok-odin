@@ -102,7 +102,8 @@ function view(state, key, now) {
     online:seats.map(i => awakeSeat(state, i, now)), free:seats.filter(i => state.seats[i] === null), bots,
     accountSeats:state.seats.map((id, i) => awakeSeat(state, i, now) && Boolean(state.members[id]?.account)),
     watchers:[...watchers.values()], voice, botsEnabled:state.bots, reseating:state.reseating,
-    seatSwap:state.swap, cardPreview:state.preview, rankedId:state.match,
+    seatSwap:state.swap, cardPreview:state.preview, rankedId:state.match, rated:state.rated !== false,
+    startScores:state.startScores ?? [0,0,0,0],
     state:state.game ? Game.view(state.game, seat) : null};
 }
 
@@ -113,12 +114,12 @@ async function write(db, row, state, now, ranked) {
   const seed = db.prepare(`INSERT INTO ranked_matches (id, room, host_seat, roster, names, game)
     SELECT ?, ?, ?, ?, ?, ? FROM server_rooms WHERE room=? AND version=? AND json_extract(state, '$.match')=?`)
     .bind(state.match, row.room, hostSeat(state), JSON.stringify(ranked), JSON.stringify(seats.map(i => label(state, i))),
-      JSON.stringify(Game.startDice()), row.room, row.version + 1, state.match);
+      JSON.stringify(Game.startDice(state.startScores)), row.room, row.version + 1, state.match);
   const [stored] = await db.batch([update, seed]);
   return stored.meta.changes > 0;
 }
 
-export async function serveRoom(db, code, body, key, account) {
+export async function serveRoom(db, code, body, key, account, changed = () => {}) {
   const {kind} = body;
   const marker = typeof body.presence === "string" && uuid.test(body.presence) ? body.presence : null;
   if (account) account = await db.prepare("SELECT id, login, display_name AS name, avatar FROM accounts WHERE id = ?").bind(account.id).first();
@@ -141,7 +142,7 @@ export async function serveRoom(db, code, body, key, account) {
         AND NOT EXISTS (SELECT 1 FROM server_room_checkpoints WHERE room=? AND updated_at>?)
       ON CONFLICT(room) DO NOTHING`).bind(code, member.name, phase(data), now, JSON.stringify(data),
         code, now - roomTtl, code, now - checkpointTtl).run();
-    if (stored.meta.changes) return view(data, key, now);
+    if (stored.meta.changes) {changed(); return view(data, key, now);}
     const existing = await restoreRoom(db, code, key, now);
     if (existing && JSON.parse(existing.state).owner === key) return view(JSON.parse(existing.state), key, now);
     return error(409, "Код уже занят. Открой стол ещё раз.");
@@ -176,17 +177,19 @@ export async function serveRoom(db, code, body, key, account) {
         db.prepare("DELETE FROM server_room_checkpoints WHERE room=? AND json_extract(state, '$.owner')=?").bind(code, key),
         db.prepare("DELETE FROM server_rooms WHERE room=? AND json_extract(state, '$.owner')=?").bind(code, key)
       ]);
+      changed();
       return {closed:true};
     }
     if (kind === "sleep") {
       if ((marker && member.presence !== marker) || member.sleep) return {ok:true};
       member.sleep = true;
       member.seen = now;
-      if (await write(db, row, state, now)) return {ok:true};
+      if (await write(db, row, state, now)) {changed(); return {ok:true};}
       continue;
     }
     const changedPresence = marker && marker !== member.presence;
     const dormant = marker && member.sleep && !changedPresence && kind !== "join";
+    const cameOnline = !dormant && !live(member, now);
     if (!dormant && (changedPresence || member.sleep || now - member.seen >= heartbeat || kind !== "sync")) {
       member.seen = now;
       member.sleep = false;
@@ -198,20 +201,33 @@ export async function serveRoom(db, code, body, key, account) {
     const manager = canManage(state, key, now);
     const game = state.game;
     let rejected;
-    if (kind === "start" && !game && !state.match && manager && player >= 0) {
+    if (kind === "custom") {
+      if (key !== state.owner || game || state.match) return error(403, "Настройки доступны ведущему до начала партии.");
+      if (typeof body.rated !== "boolean" || !Array.isArray(body.scores) || body.scores.length !== 4 ||
+          body.scores.some(score => !Number.isInteger(score) || score < -999 || score > 40)) {
+        return error(400, "Начальный счёт каждого игрока должен быть целым числом от −999 до 40.");
+      }
+      state.rated = body.rated;
+      state.startScores = body.scores;
+    } else if (kind === "start" && !game && !state.match && manager && player >= 0) {
       const online = seats.filter(i => awakeSeat(state, i, now));
       if (online.length !== 4 && !state.bots) return error(409, "Для старта нужны четыре игрока или включённые боты.");
-      if (online.length === 4) {
+      const useRating = online.length === 4 && state.rated !== false;
+      if (useRating) {
         const ids = state.seats.map(id => state.members[id].account);
         if (!ids.every(Boolean) || new Set(ids).size !== 4) return error(409, "Для рейтинга нужны четыре разных аккаунта.");
       }
-      if (state.seating === "random") state.seats = Game.shuffle(state.seats);
+      if (state.seating === "random") {
+        const order = Game.shuffle(seats);
+        state.seats = order.map(i => state.seats[i]);
+        if (state.startScores) state.startScores = order.map(i => state.startScores[i]);
+      }
       state.reseating = false;
       state.swap = null;
-      if (online.length === 4) {
+      if (useRating) {
         state.match = crypto.randomUUID();
         ranked = state.seats.map(id => state.members[id].account);
-      } else state.game = Game.startDice();
+      } else state.game = Game.startDice(state.startScores);
       touch(state, now);
     } else if (kind === "action" && player >= 0 && game) {
       if (body.revision !== state.revision || !move(state, player, body.action, now)) {
@@ -226,12 +242,13 @@ export async function serveRoom(db, code, body, key, account) {
         const outcome = await db.prepare("SELECT winner FROM ranked_matches WHERE id=?").bind(state.match).first();
         if (typeof outcome?.winner === "number") {
           state.match = null;
+          state.startScores = [0,0,0,0];
           state.seating = "choose";
           state.reseating = true;
           touch(state, now);
         }
       } else if (game && !game.pause && ["result", "redeal", "over"].includes(game.phase)) {
-        if (game.phase === "over") {state.game = null; state.seating = "choose"; state.reseating = true;}
+        if (game.phase === "over") {state.game = null; state.startScores = [0,0,0,0]; state.seating = "choose"; state.reseating = true;}
         else state.game = Game.deal(game);
         touch(state, now);
       }
@@ -285,8 +302,11 @@ export async function serveRoom(db, code, body, key, account) {
       if (account?.name) member.name = account.name;
       if (account?.avatar) member.avatar = account.avatar;
     }
-    if (kind !== "action" || rejected) dirty = tick(state, now) || dirty;
-    if (!dirty || await write(db, row, state, now, ranked)) return {...view(state, key, now), notice:rejected};
+    const advanced = (kind !== "action" || rejected) && tick(state, now);
+    if (!(dirty || advanced) || await write(db, row, state, now, ranked)) {
+      if (advanced || cameOnline || kind !== "sync") changed();
+      return {...view(state, key, now), notice:rejected};
+    }
   }
   return error(409, "Стол обновляется. Восстанавливаем подключение…", "room-busy");
 }

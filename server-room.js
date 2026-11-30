@@ -3,6 +3,8 @@ const ServerRoom = (() => {
   function connect(room, first, events) {
     let stopped = false, ready = false, recovering = false, busy = 0, audio, voiceStatus;
     let retryAt = 0, nextPollAt = 0, lastChange = 0, previous, rateLimited = false, failures = 0;
+    let stream, changed = false;
+    const path = "/rooms/" + room;
     let presence = crypto.randomUUID(), suspended = false;
     let queue = Promise.resolve();
     const token = first.token;
@@ -20,14 +22,15 @@ const ServerRoom = (() => {
       previous = snapshot;
       const idle = now - lastChange;
       let delay;
-      if (snapshot.rankedId) delay = 6500;
+      if (stream?.connected) delay = game && !game.pause && (["trick", "roll-result"].includes(game.phase) || snapshot.bots?.includes(game.turn)) ? 1100 : 18000;
+      else if (snapshot.rankedId) delay = 6500;
       else if (!game || game.pause) delay = idle > 30000 ? 12000 : 4500;
       else if (["trick", "roll-result"].includes(game.phase) || snapshot.bots?.includes(game.turn)) delay = 1500;
       else if (idle > 90000) delay = 15000;
       else if (idle > 20000) delay = 6500;
       else delay = game.turn === snapshot.seat || snapshot.seat === null ? 4500 : 1900;
       if (voiceStatus?.joined && !snapshot.voice?.some(peer => peer.id !== audio?.id)) delay = Math.min(delay, 4000);
-      nextPollAt = now + delay;
+      nextPollAt = changed ? 0 : now + delay;
     }
 
     function request(message, action = false) {
@@ -37,6 +40,7 @@ const ServerRoom = (() => {
         if (stopped || action && (recovering || suspended || !online() || scheduledPresence !== presence)) return false;
         const marker = presence;
         try {
+          changed = false;
           const snapshot = await api(message, false, marker);
           if (stopped) return false;
           const returning = recovering;
@@ -44,6 +48,15 @@ const ServerRoom = (() => {
           recovering = rateLimited = false;
           retryAt = failures = 0;
           if (snapshot.players) {
+            stream ??= RoomAccounts.gameStream?.(path, updated => {
+              if (updated === null || updated === path) {
+                changed = true;
+                nextPollAt = 0;
+                if (updated === null) retryAt = 0;
+                poll();
+              }
+              events.change?.(updated);
+            });
             schedulePoll(snapshot);
             events.update(snapshot);
           }
@@ -110,6 +123,7 @@ const ServerRoom = (() => {
     else offline();
     return {
       cloud:true,
+      get connected() {return stream?.connected === true;},
       get id() {return audio?.id;},
       call: (id, stream) => audio?.call(id, stream),
       advertiseVoice(joined, mic, listening) {
@@ -126,6 +140,7 @@ const ServerRoom = (() => {
       exit(close) {return request({kind:close ? "close" : "leave"});},
       stop() {
         stopped = true;
+        stream?.close();
         clearInterval(timer);
         document.removeEventListener("visibilitychange", onVisibility);
         window.removeEventListener("online", wake);

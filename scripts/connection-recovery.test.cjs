@@ -276,6 +276,70 @@ test("a spectator cannot advance the game after every seated player disconnects"
   } finally {database.close();}
 });
 
+test("custom scores survive the dice and a full table can play without accounts when rating is off", async () => {
+  const {serveRoom} = await import("../accounts/rooms.mjs");
+  const Game = require("../game.js");
+  const database = roomDatabase();
+  const call = (kind, name, body = {}) => serveRoom(database, "445511", {kind, name, ...body}, name, null);
+  try {
+    const created = await call("create", "owner");
+    assert.equal(created.rated, true);
+    for (const player of ["guest-1", "guest-2", "guest-3"]) await call("join", player);
+    assert.equal((await call("start", "owner")).status, 409);
+    const scores = [38, -2, 4, 12];
+    assert.equal((await call("custom", "guest-1", {rated:false, scores})).status, 403);
+    assert.equal((await call("custom", "owner", {rated:false, scores:[41, 0, 0, 0]})).status, 400);
+    assert.equal((await call("custom", "owner", {rated:false, scores})).rated, false);
+    assert.deepEqual((await call("sync", "guest-1")).startScores, scores);
+    const started = await call("start", "owner");
+    assert.equal(started.rankedId, null);
+    const expected = new Map(["owner", "guest-1", "guest-2", "guest-3"].map((name, i) => [name, scores[i]]));
+    assert.deepEqual(started.state.scores, started.players.map(name => expected.get(name)));
+    const game = {...started.state, phase:"roll-result",
+      dice:{order:[0,1,2,3], rolls:[[1,1],[2,2],[6,6],[3,3]]}};
+    Game.finishDice(game);
+    assert.equal(game.phase, "trump");
+    assert.deepEqual(game.scores, started.state.scores);
+    assert.equal((await call("custom", "owner", {rated:true, scores})).status, 403);
+  } finally {database.close();}
+});
+
+test("a game socket only reads its own match and keeps other hands private", async () => {
+  const {GameStream} = await import("../accounts/worker.mjs");
+  const Game = require("../game.js");
+  const database = roomDatabase();
+  const replies = [], messages = [];
+  const socket = {deserializeAttachment:() => ({scope:"/rooms/112233"}), send:raw => replies.push(JSON.parse(raw))};
+  const peer = {send:raw => messages.push(JSON.parse(raw))};
+  const transport = new GameStream({getWebSockets:() => [socket, peer]}, {DB:database});
+  const roster = ["first", "second", "third", "fourth"], token = "ab".repeat(32);
+  const game = Game.deal(null, 0);
+  const createMatch = (id, room) => database.db.prepare(
+    "INSERT INTO ranked_matches (id,room,host_seat,roster,names,game) VALUES (?,?,?,?,?,?)"
+  ).run(id, room, 0, JSON.stringify(roster), JSON.stringify(roster), JSON.stringify(game));
+  const id = crypto.randomUUID(), otherId = crypto.randomUUID(), path = "/matches/" + id;
+  const call = async (path, body, token) => {
+    await transport.webSocketMessage(socket, JSON.stringify({id:replies.length + 1, path, body, token}));
+    return replies.at(-1);
+  };
+  try {
+    database.db.prepare("INSERT INTO accounts (id,login,login_key,salt,password_hash) VALUES (?,?,?,?,?)").run("second","second","second","","");
+    database.db.prepare("INSERT INTO sessions (token_hash,account_id,expires_at) VALUES (?,?,?)")
+      .run(createHash("sha256").update(token).digest("hex"), "second", Date.now() + 60000);
+    createMatch(id, "112233");
+    createMatch(otherId, "112244");
+    assert.equal((await call("/matches/" + otherId)).status, 404);
+    const spectator = await call(path);
+    assert.deepEqual(spectator.payload.state.hand, []);
+    assert.equal(Object.hasOwn(spectator.payload.state, "hands"), false);
+    const chosen = await call(path, {version:0, type:"trump", value:"h"}, token);
+    assert.equal(chosen.status, 200);
+    assert.equal(chosen.payload.state.trump, "h");
+    assert.deepEqual(chosen.payload.state.hand, game.hands[1]);
+    assert.deepEqual(messages, [{changed:path}]);
+  } finally {database.close();}
+});
+
 test("ranked recovery keeps the result and does not award the rating twice", async () => {
   const {default:worker} = await import("../accounts/worker.mjs");
   const Game = require("../game.js");
