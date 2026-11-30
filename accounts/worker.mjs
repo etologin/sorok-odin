@@ -1,7 +1,7 @@
 import Game from "../game.js";
 import {stickerImage, stickerLibrary} from "./stickers.mjs";
 import {createTournament, listTournamentHistory, listTournamentLeaders, listTournaments, manageTournament, readTournament, settleTournament} from "./tournaments.mjs";
-import {roomTtl, serveRoom, validAvatar} from "./rooms.mjs";
+import {checkpointTtl, roomTtl, serveRoom, validAvatar} from "./rooms.mjs";
 
 const encoder = new TextEncoder();
 const loginPattern = /^[a-zа-яё0-9_-]{3,16}$/iu;
@@ -150,6 +150,17 @@ function getMatch(db, id) {
   return db.prepare("SELECT * FROM ranked_matches WHERE id = ?").bind(id).first();
 }
 
+async function restoreMatch(db, id, account) {
+  if (!account) return null;
+  const restored = await db.prepare(`INSERT INTO ranked_matches
+    (id, room, host_seat, roster, names, game, version, collect_at, winner)
+    SELECT id, room, host_seat, roster, names, game, version + 1, collect_at, winner
+    FROM ranked_match_checkpoints
+    WHERE id = ? AND saved_at > ? AND EXISTS (SELECT 1 FROM json_each(roster) WHERE value = ?)
+    ON CONFLICT(id) DO NOTHING RETURNING *`).bind(id, Date.now() - checkpointTtl, account.id).first();
+  return restored ?? await getMatch(db, id);
+}
+
 async function matchUpdate(db, match, game) {
   const delay = game.phase === "roll-result" ? Game.diceResultDelay : trickDelay;
   const collectAt = timedPhase(game) ? (match.collect_at || Date.now() + delay) : 0;
@@ -177,7 +188,7 @@ async function readMatch(db, match, account, body) {
   const seat = index < 0 ? null : index;
   const game = JSON.parse(match.game);
   if (body && seat === null) throw new ApiError(403, "Ты смотришь эту партию как зритель.");
-  if (timedPhase(game) && match.collect_at <= Date.now()) {
+  if (seat !== null && timedPhase(game) && match.collect_at <= Date.now()) {
     if (game.phase === "roll-result") Game.finishDice(game);
     else Game.collect(game, names);
     if (await matchUpdate(db, match, game)) match.version++;
@@ -325,7 +336,7 @@ async function endpoint(request, env, path) {
   if (matchRoute && idPattern.test(matchRoute[1]) && ["GET", "POST"].includes(method)) {
     const [ , id, seatPath] = matchRoute;
     const account = await authorize(request, db, method !== "GET" || Boolean(seatPath));
-    const match = await getMatch(db, id);
+    const match = await getMatch(db, id) ?? await restoreMatch(db, id, account);
     if (!match) throw new ApiError(404, "Партия не найдена.");
     if (!seatPath) return readMatch(db, match, account, method === "POST" ? await jsonBody(request) : null);
     const roster = JSON.parse(match.roster);

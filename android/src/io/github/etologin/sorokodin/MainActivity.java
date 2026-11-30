@@ -32,9 +32,11 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 public final class MainActivity extends Activity {
     private static final String GAME = "https://etologin.github.io/sorok-odin/";
+    private static final String UPDATE = "https://github.com/etologin/sorok-odin/releases/latest/download/Sorok-odin.apk";
     private static final int FELT = Color.rgb(16, 44, 38);
     private static final int MICROPHONE_REQUEST = 1;
     private static final int AVATAR_REQUEST = 2;
@@ -106,7 +108,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " SorokOdinAndroid/1.3.2");
+        settings.setUserAgentString(settings.getUserAgentString() + " SorokOdinAndroid/1.3.3 SorokOdinUpdates/1");
         gameView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -153,6 +155,17 @@ public final class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri target = request.getUrl();
+                if (UPDATE.equals(target.toString())) {
+                    String current = view.getUrl();
+                    if (request.isForMainFrame() && request.hasGesture() && current != null && isGameAddress(Uri.parse(current))) {
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE));
+                        } catch (ActivityNotFoundException error) {
+                            Toast.makeText(MainActivity.this, "Браузер для скачивания APK не найден.", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                    return true;
+                }
                 if ("sorok-orientation".equals(target.getScheme())) {
                     String current = view.getUrl();
                     if (request.isForMainFrame() && current != null && isGameAddress(Uri.parse(current))) {

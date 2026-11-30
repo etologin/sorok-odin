@@ -35,7 +35,8 @@ const ServerRoom = (() => {
           if (stopped) return false;
           const rejoin = error.status === 403 && ready && !["leave", "close"].includes(message.kind);
           if (rejoin) ready = false;
-          if (rejoin || !error.status || error.status >= 500 || error.status === 408 || error.status === 429 || error.code === "room-busy") {
+          const missing = error.status === 404 && error.code !== "room-gone";
+          if (rejoin || missing || !error.status || error.status >= 500 || error.status === 408 || error.status === 429 || error.code === "room-busy") {
             rateLimited = error.status === 429;
             retryAt = performance.now() + (rateLimited ? 30000 : Math.min(8000, 1000 * 2 ** failures));
             failures = Math.min(failures + 1, 4);

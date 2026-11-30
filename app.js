@@ -229,12 +229,16 @@
   }
   function home(message = "") {
     clean();
-    const download = /\bSorokOdinAndroid\//.test(navigator.userAgent) ? ""
-      : '<a class="quiet home-download" href="https://github.com/etologin/sorok-odin/releases/latest/download/Sorok-odin.apk">Скачать APK для Android</a>';
+    const android = /\bSorokOdinAndroid\//.test(navigator.userAgent);
+    const updates = /\bSorokOdinUpdates\/1\b/.test(navigator.userAgent);
+    const download = !android || updates
+      ? `<a class="quiet home-download" href="https://github.com/etologin/sorok-odin/releases/latest/download/Sorok-odin.apk">${android ? "Обновить APK" : "Скачать APK для Android"}</a>`
+      : "";
+    const saved = A.enabled ? savedRooms() : [];
     screen.innerHTML = `<section class="home"><div class="homecopy">
       <div class="motif" aria-hidden="true">${G.suits.map(s => G.symbols[s]).join(" ")}</div><h1>Сорок <br>один</h1>
       <p>Парная карточная игра до 41 очка. Собери друзей за одним столом.</p>
-      <div class="actions">${button("friends","Играть с друзьями")}${button("practice","Сыграть с ботами","secondary")}${A.enabled ? button("tournaments","Турниры","secondary") + button("leaders","Рейтинг игроков","quiet") : ""}${download}</div>
+      <div class="actions">${saved.length ? button("resumeTable","Вернуться к партии") : ""}${button("friends","Играть с друзьями")}${button("practice","Сыграть с ботами","secondary")}${A.enabled ? button("tournaments","Турниры","secondary") + button("leaders","Рейтинг игроков","quiet") : ""}${download}</div>
       </div><div class="art" aria-hidden="true"><div class="orbit"></div>${card("s13","hero-card back")}${card("h14","hero-card front")}</div></section>`;
     on("practice", () => {
       if (A.enabled) {createServerTable(true); return;}
@@ -244,6 +248,7 @@
       start();
     });
     on("friends", () => setup());
+    on("resumeTable", () => {if (saved.length === 1) reopenTable(saved[0]); else setup();});
     on("leaders", () => openLeaders());
     on("tournaments", () => showTournaments());
     if (message) showModal(`<h2>Комната закрыта</h2><p>${esc(message)}</p>`);
@@ -258,7 +263,11 @@
       const exit = () => {forgetSession(); home();};
       if (network?.cloud) {
         const link = network;
-        if (await link.exit(mode === "host") && network === link) exit();
+        const current = readSession();
+        if (await link.exit(mode === "host") && network === link) {
+          forgetSavedRoom(current?.room, current?.identity?.token);
+          exit();
+        }
         return;
       }
       if (mode === "host") {
@@ -379,6 +388,8 @@
     paint();
   }
   const sessionKey = "41-room-v2";
+  const savedRoomsKey = "41-saved-rooms-v1";
+  const savedRoomLifetime = 7 * 24 * 60 * 60 * 1000;
   const nativeRoomKey = /\bSorokOdinAndroid\//.test(navigator.userAgent) ? "41-native-room-v1" : null;
   const invitation = new URLSearchParams(location.search).get("room") || "";
   const validCode = code => /^\d{6}$/.test(code);
@@ -402,6 +413,31 @@
   function forgetSession() {
     try {sessionStorage.removeItem(sessionKey);} catch {}
     if (nativeRoomKey) try {localStorage.removeItem(nativeRoomKey);} catch {}
+  }
+  function savedRooms() {
+    try {
+      const list = JSON.parse(localStorage.getItem(savedRoomsKey));
+      if (!Array.isArray(list)) return [];
+      return list.filter(entry => entry && validCode(entry.room) && validToken(entry.identity?.token)
+        && entry.savedAt > Date.now() - savedRoomLifetime);
+    } catch {return [];}
+  }
+  function keepSavedRoom(code, identity, owner, title) {
+    const list = savedRooms(), now = Date.now();
+    const existing = list.find(entry => entry.room === code && entry.identity.token === identity.token);
+    if (existing && existing.owner === owner && existing.title === title && now - existing.savedAt < 300000) return;
+    const next = [{room:code, identity, owner, title, savedAt:now}, ...list.filter(entry => entry.room !== code)].slice(0, 8);
+    try {localStorage.setItem(savedRoomsKey, JSON.stringify(next));} catch {}
+  }
+  function forgetSavedRoom(code, token) {
+    const list = savedRooms();
+    const next = list.filter(entry => entry.room !== code || entry.identity.token !== token);
+    if (next.length === list.length) return;
+    try {localStorage.setItem(savedRoomsKey, JSON.stringify(next));} catch {}
+  }
+  function reopenTable(saved) {
+    clean();
+    startServerRoom(saved.room, saved.identity, saved.owner === true, false);
   }
   function viewerId(code, previous) {
     const key = "41-viewer-" + code;
@@ -519,12 +555,15 @@
   }
   function setup(message = "", code = validCode(invitation) ? invitation : "", retry = null) {
     clean(); mode = "setup";
+    const saved = A.enabled ? savedRooms() : [];
     screen.innerHTML = `<section class="panel tables-panel"><div class="table-profile">
       <h2>${A.enabled ? "Столы" : "С друзьями"}</h2><div id="tableIdentity"></div>
       ${button("create", A.enabled ? "Открыть стол" : "Создать комнату")}
       ${retry ? button("retryJoin", "Подключиться снова", "secondary") : ""}
       <p class="notice" role="status" id="netMsg">${esc(message)}</p></div><div class="table-directory">
-      ${A.enabled ? `<div class="gamebar"><h3>Открытые столы</h3>${button("reloadTables", "Обновить", "quiet")}</div>
+      ${A.enabled ? `${saved.length ? `<h3>Сохранённые партии</h3><ul class="members" id="savedTables">${saved.map((entry, i) =>
+        `<li><strong>Стол ${esc(entry.title || entry.room)}</strong><button type="button" class="secondary" data-saved="${i}">Вернуться</button></li>`).join("")}</ul>` : ""}
+        <div class="gamebar"><h3>Открытые столы</h3>${button("reloadTables", "Обновить", "quiet")}</div>
         <div id="tableList" aria-live="polite"><p class="muted">Загружаем столы…</p></div>`
         : `<label>Код комнаты<input id="code" maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="6 цифр" value="${esc(code)}"></label>
           <div class="actions">${button("join","Войти по коду","secondary")}${button("watch","Смотреть","quiet")}</div>`}</div></section>`;
@@ -535,6 +574,10 @@
     paintTableProfile();
     if ($("code")) $("code").onkeydown = e => {if (e.key === "Enter") connect(false);};
     if (A.enabled) {
+      if ($("savedTables")) $("savedTables").onclick = event => {
+        const control = event.target.closest("[data-saved]");
+        if (control) reopenTable(saved[Number(control.dataset.saved)]);
+      };
       const list = $("tableList");
       let pending = false;
       async function refresh(force = false) {
@@ -577,9 +620,11 @@
     const previous = readSession();
     if (server) {
       if (host) {createServerTable(); return;}
-      const token = previous?.mode === "server" && previous.room === code && validToken(previous.identity?.token)
-        ? previous.identity.token : crypto.randomUUID();
-      startServerRoom(code, {token, name:playerName(), watch:spectator, avatar:playerAvatar(), viewer:viewerId(code)}, false, false);
+      const returning = previous?.mode === "server" && previous.room === code && validToken(previous.identity?.token)
+        ? previous : savedRooms().find(entry => entry.room === code);
+      const token = returning?.identity.token ?? crypto.randomUUID();
+      startServerRoom(code, {token, name:playerName(), watch:spectator, avatar:playerAvatar(), viewer:viewerId(code)},
+        returning?.owner === true, false);
       return;
     }
     const sameSession = !host && previous?.mode === "guest" && previous.room === code
@@ -609,7 +654,11 @@
       update(message) {
         const previousSeat = seat;
         serverInfo = message;
+        owner = message.owner === true;
+        mode = owner ? "host" : "guest";
         remember(true);
+        if (message.seat !== null && (message.state || message.rankedId)) keepSavedRoom(code, identity, owner, message.title);
+        else if (message.seat !== null) forgetSavedRoom(code, identity.token);
         hostSeat = message.hostSeat;
         if (!message.rankedId || !ranked) seat = message.seat;
         players = message.players;
@@ -654,7 +703,10 @@
         else if ($("netMsg")) $("netMsg").textContent = message;
       },
       fail(message, closed) {
-        if (closed) forgetSession();
+        if (closed) {
+          forgetSavedRoom(code, identity.token);
+          forgetSession();
+        }
         setup(message, code, !owner && !closed ? {spectator:identity.watch, server:true} : null);
       },
       call:voice.receive
@@ -1854,9 +1906,12 @@
     });
   }
   const previous = readSession();
+  const savedInvitation = A.enabled && validCode(invitation) ? savedRooms().find(entry => entry.room === invitation) : null;
   if (A.enabled && previous?.mode === "server" && validCode(previous.room) && validToken(previous.identity?.token)
       && (!validCode(invitation) || previous.room === invitation)) {
     startServerRoom(previous.room, previous.identity, previous.owner === true, previous.owner === true && previous.ready === false);
+  } else if (savedInvitation) {
+    reopenTable(savedInvitation);
   } else if (A.enabled && previous?.mode === "tournament" && A.isStickerId(previous.match) && A.isStickerId(previous.tournament)
       && !validCode(invitation)) {
     enterTournamentGame(previous.tournament, previous.match, previous.watch === true);

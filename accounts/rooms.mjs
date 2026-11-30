@@ -4,6 +4,7 @@ import Reactions from "../reactions.js";
 import "../bot-model.js";
 
 export const roomTtl = 30 * 60 * 1000;
+export const checkpointTtl = 7 * 24 * 60 * 60 * 1000;
 const seats = [0, 1, 2, 3];
 const presence = 40_000, heartbeat = 12_000;
 const avatars = new Set(["fox", "panda", "owl", "frog", "tiger", "bear", "octopus", "cat"]);
@@ -19,6 +20,24 @@ const canManage = (state, key, now) => key === state.owner || state.seats.includ
 const phase = state => state.match ? "ranked" : state.game ? "playing" : "lobby";
 const occupancy = state => state.seats.filter(Boolean).length;
 const label = (state, seat) => state.members[state.seats[seat]]?.name || ["Алия", "Лев", "Мира", "Тимур"][seat];
+const closedRoom = () => error(404, "Стол закрыт или срок хранения партии истёк.", "room-gone");
+
+async function restoreRoom(db, code, key, now) {
+  // Restrict revival to seats and the owner. A conflict keeps the more recent live state.
+  const restored = await db.prepare(`INSERT INTO server_rooms (room, host, seated, phase, updated_at, version, state)
+    SELECT room, host, seated, phase, ?, version + 1, json_set(state, '$.preview', NULL)
+    FROM server_room_checkpoints
+    WHERE room = ? AND updated_at > ?
+      AND (json_extract(state, '$.owner') = ? OR EXISTS (SELECT 1 FROM json_each(state, '$.seats') WHERE value = ?))
+    ON CONFLICT(room) DO UPDATE SET updated_at = excluded.updated_at, version = server_rooms.version + 1
+    WHERE server_rooms.updated_at <= ?
+      AND (json_extract(server_rooms.state, '$.owner') = ?
+        OR EXISTS (SELECT 1 FROM json_each(server_rooms.state, '$.seats') WHERE value = ?))
+    RETURNING *`).bind(now, code, now - checkpointTtl, key, key, now - roomTtl, key, key).first();
+  if (restored) return restored;
+  const liveRow = await read(db, code);
+  return liveRow?.updated_at > now - roomTtl ? liveRow : null;
+}
 
 export function validAvatar(value) {
   return avatars.has(value) || typeof value === "string" && value.length <= 6144
@@ -51,7 +70,7 @@ function botSeats(state) {
 
 function tick(state, now) {
   const game = state.game;
-  if (!game || game.pause || state.due > now) return false;
+  if (!game || game.pause || state.due > now || !seats.some(i => awakeSeat(state, i, now))) return false;
   if (game.phase === "roll-result") Game.finishDice(game);
   else if (game.phase === "trick") Game.collect(game, seats.map(i => label(state, i)));
   else if (["roll", "trump", "bid", "play"].includes(game.phase) && botSeats(state).includes(game.turn)) {
@@ -112,18 +131,29 @@ export async function serveRoom(db, code, body, key, account) {
       data.game = Game.startDice();
       touch(data, now);
     }
-    await db.prepare("DELETE FROM server_rooms WHERE updated_at <= ?").bind(now - roomTtl).run();
+    await db.batch([
+      db.prepare("DELETE FROM server_rooms WHERE updated_at <= ?").bind(now - roomTtl),
+      db.prepare("DELETE FROM server_room_checkpoints WHERE updated_at <= ?").bind(now - checkpointTtl),
+      db.prepare("DELETE FROM ranked_match_checkpoints WHERE saved_at <= ?").bind(now - checkpointTtl)
+    ]);
     const stored = await db.prepare(`INSERT INTO server_rooms(room,host,seated,phase,updated_at,state)
       SELECT ?,?,1,?,?,? WHERE NOT EXISTS (SELECT 1 FROM public_tables WHERE room=? AND updated_at>?)
-      ON CONFLICT(room) DO NOTHING`).bind(code, member.name, phase(data), now, JSON.stringify(data), code, now - roomTtl).run();
+        AND NOT EXISTS (SELECT 1 FROM server_room_checkpoints WHERE room=? AND updated_at>?)
+      ON CONFLICT(room) DO NOTHING`).bind(code, member.name, phase(data), now, JSON.stringify(data),
+        code, now - roomTtl, code, now - checkpointTtl).run();
     if (stored.meta.changes) return view(data, key, now);
-    const existing = await read(db, code);
+    const existing = await restoreRoom(db, code, key, now);
     if (existing && JSON.parse(existing.state).owner === key) return view(JSON.parse(existing.state), key, now);
     return error(409, "Код уже занят. Открой стол ещё раз.");
   }
   for (let attempt = 0; attempt < 5; attempt++) {
-    const row = await read(db, code), now = Date.now();
-    if (!row || row.updated_at <= now - roomTtl) return error(404, "Стол закрыт.");
+    let row = await read(db, code);
+    const now = Date.now();
+    if (!row || row.updated_at <= now - roomTtl) {
+      if (!["sync", "join", "close", "leave"].includes(kind)) return error(409, "Сначала восстанови подключение к столу.", "room-busy");
+      row = await restoreRoom(db, code, key, now);
+      if (!row) return closedRoom();
+    }
     const state = JSON.parse(row.state);
     let member = state.members[key], dirty = false, ranked;
     if (!member && kind !== "join") return error(403, "Сначала войди за стол.");
@@ -142,7 +172,10 @@ export async function serveRoom(db, code, body, key, account) {
     }
     if (kind === "close") {
       if (key !== state.owner) return error(403, "Закрыть стол может его создатель.");
-      await db.prepare("DELETE FROM server_rooms WHERE room=? AND json_extract(state, '$.owner')=?").bind(code, key).run();
+      await db.batch([
+        db.prepare("DELETE FROM server_room_checkpoints WHERE room=? AND json_extract(state, '$.owner')=?").bind(code, key),
+        db.prepare("DELETE FROM server_rooms WHERE room=? AND json_extract(state, '$.owner')=?").bind(code, key)
+      ]);
       return {closed:true};
     }
     if (kind === "sleep") {

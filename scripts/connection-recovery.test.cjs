@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const {EventEmitter} = require("node:events");
+const {createHash} = require("node:crypto");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 const {DatabaseSync} = require("node:sqlite");
@@ -97,10 +98,41 @@ test("voice creates a new signaling peer after the first socket fails", async ()
   } finally {audio.stop();}
 });
 
+test("a transient service 404 retries without discarding the table identity", async () => {
+  const seen = [], failures = [], notices = [];
+  const web = browser("server-room.js", "ServerRoom", {RoomAccounts:{async room(id, message) {
+    seen.push(message);
+    if (seen.length === 2) throw Object.assign(new Error("Service failed"), {status:404});
+    if (seen.length === 4) throw Object.assign(new Error("Table closed"), {status:404, code:"room-gone"});
+    return {players:[]};
+  }}});
+  const link = web.api.connect("112233", {kind:"join", token:"same-token"}, {
+    status:(...args) => notices.push(args), fail:(...args) => failures.push(args), update() {}
+  });
+  try {
+    await flush();
+    await web.advance(1150);
+    assert.deepEqual(notices, [["Service failed", true]]);
+    assert.deepEqual(failures, []);
+    await web.advance(1150);
+    assert.equal(seen.at(-1).token, "same-token");
+    assert.equal(seen.at(-1).kind, "sync");
+    await web.advance(1150);
+    assert.deepEqual(failures, [["Table closed", true]]);
+  } finally {link.stop();}
+});
+
 function roomDatabase() {
   const db = new DatabaseSync(":memory:");
   db.exec(source("accounts/schema.sql"));
-  return {close:() => db.close(), prepare(sql) {
+  return {close:() => db.close(), db, async batch(statements) {
+    db.exec("BEGIN");
+    try {
+      const results = statements.map(statement => statement.run());
+      db.exec("COMMIT");
+      return results;
+    } catch (error) {db.exec("ROLLBACK"); throw error;}
+  }, prepare(sql) {
     return {bind(...args) {
       const query = db.prepare(sql);
       return {first:() => query.get(...args), run:() => ({meta:query.run(...args)})};
@@ -164,5 +196,111 @@ test("another player can join while the host is away and bots never play the hos
     assert.equal(view.online[view.hostSeat], true);
     const rolled = await call("action", "owner", returned, {revision:view.revision, action:{type:"roll"}});
     assert.equal(rolled.state.dice.rolls[view.hostSeat].length, 2);
+  } finally {database.close();}
+});
+
+test("seated players can restore the same hand and turn from a checkpoint after everyone lost the table", async t => {
+  const {serveRoom, roomTtl, checkpointTtl} = await import("../accounts/rooms.mjs");
+  const Game = require("../game.js");
+  const database = roomDatabase();
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const call = (kind, key, extra = {}) => serveRoom(database, "445566", {kind, ...extra}, key, null);
+  try {
+    await call("create", "owner", {name:"Host"});
+    await call("join", "guest", {name:"Guest"});
+    const game = Game.deal(null, 0);
+    game.scores = [19, 22, -3, 2];
+    assert(Game.act(game, game.turn, {type:"trump", value:"h"}));
+    for (let i = 0; i < 4; i++) assert(Game.act(game, game.turn, {type:"bid", value:3}));
+    const row = database.db.prepare("SELECT state FROM server_rooms WHERE room = ?").get("445566");
+    const state = {...JSON.parse(row.state), game, bots:false, revision:30};
+    database.db.prepare("UPDATE server_rooms SET phase='playing', state=? WHERE room=?")
+      .run(JSON.stringify(state), "445566");
+    const player = await call("sync", "guest");
+    const card = Game.legal(player.state.hand, player.state.trick)[0];
+    const committed = await call("action", "guest", {revision:player.revision, action:{type:"play", value:card}});
+    assert.equal(committed.state.trick[0].card, card);
+    now += roomTtl + 1000;
+    await serveRoom(database, "445567", {kind:"create"}, "different-owner", null);
+    assert.equal(database.db.prepare("SELECT room FROM server_rooms WHERE room=?").get("445566"), undefined);
+    assert.equal((await call("join", "stranger")).status, 404);
+    assert.equal((await call("create", "stranger")).status, 409);
+
+    const [restored, owner] = await Promise.all([call("join", "guest"), call("sync", "owner")]);
+    assert.equal(restored.seat, player.seat);
+    assert.equal(restored.revision, committed.revision);
+    assert.deepEqual(restored.state, committed.state);
+    assert.equal(Object.hasOwn(restored.state, "hands"), false);
+    assert.equal(owner.seat, 0);
+    const watcher = await call("join", "observer", {watch:true});
+    assert.deepEqual(watcher.state.hand, []);
+    assert.equal((await call("close", "owner")).closed, true);
+    assert.equal((await call("sync", "guest")).status, 404);
+
+    await call("create", "owner", {startWithBots:true});
+    now += checkpointTtl + 1;
+    assert.equal((await call("sync", "owner")).status, 404);
+  } finally {database.close();}
+});
+
+test("a spectator cannot advance the game after every seated player disconnects", async t => {
+  const {serveRoom} = await import("../accounts/rooms.mjs");
+  const database = roomDatabase();
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const presence = crypto.randomUUID();
+  const call = (kind, key, extra = {}) => serveRoom(database, "445599", {kind, presence, ...extra}, key, null);
+  try {
+    const playing = await call("create", "owner", {startWithBots:true});
+    await call("sleep", "owner");
+    now += 5000;
+    const watched = await call("join", "viewer", {watch:true});
+    assert.equal(watched.online[0], false);
+    assert.equal(watched.revision, playing.revision);
+    assert.deepEqual(watched.state.dice, playing.state.dice);
+  } finally {database.close();}
+});
+
+test("ranked recovery keeps the result and does not award the rating twice", async () => {
+  const {default:worker} = await import("../accounts/worker.mjs");
+  const Game = require("../game.js");
+  const database = roomDatabase();
+  const {db} = database, id = crypto.randomUUID(), origin = "https://etologin.github.io";
+  const roster = ["first", "second", "third", "fourth"], token = "ab".repeat(32);
+  const game = Game.deal(null, 0);
+  const open = auth => worker.fetch(new Request(origin + "/matches/" + id, {
+    headers:{Origin:origin, ...(auth ? {Authorization:"Bearer " + token} : {})}
+  }), {DB:database, GAME_ORIGIN:origin});
+  const remove = () => db.prepare("DELETE FROM ranked_matches WHERE id = ?").run(id);
+  try {
+    for (const account of roster) {
+      db.prepare("INSERT INTO accounts (id,login,login_key,salt,password_hash) VALUES (?,?,?,?,?)")
+        .run(account, account, account, "", "");
+    }
+    db.prepare("INSERT INTO sessions (token_hash,account_id,expires_at) VALUES (?,?,?)")
+      .run(createHash("sha256").update(token).digest("hex"), roster[0], Date.now() + 60_000);
+    db.prepare("INSERT INTO ranked_matches (id,room,host_seat,roster,names,game,version) VALUES (?,?,?,?,?,?,?)")
+      .run(id, "112233", 0, JSON.stringify(roster), JSON.stringify(roster), JSON.stringify(game), 3);
+    remove();
+    assert.equal((await open(false)).status, 404);
+    const restored = await (await open(true)).json();
+    assert.equal(restored.seat, 0);
+    assert.equal(restored.version, 4);
+    assert.deepEqual(restored.state, Game.view(game, 0));
+
+    game.phase = "over";
+    game.winningTeam = 0;
+    db.prepare("UPDATE ranked_matches SET game=?, winner=0, version=version+1 WHERE id=?")
+      .run(JSON.stringify(game), id);
+    const balances = () => db.prepare("SELECT rating,wins,losses FROM accounts ORDER BY id").all();
+    const before = balances();
+    assert.equal(before.reduce((sum, account) => sum + account.wins, 0), 2);
+    remove();
+    const result = await (await open(true)).json();
+    assert.equal(result.state.winningTeam, 0);
+    assert.deepEqual(balances(), before);
+    const spectator = await (await open(false)).json();
+    assert.deepEqual(spectator.state.hand, []);
   } finally {database.close();}
 });

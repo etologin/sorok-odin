@@ -19,11 +19,11 @@
   <script defer src="sound.js?v=9"></script>
   <script defer src="voice.js?v=15"></script>
   <script defer src="accounts.js?v=12"></script>
-  <script defer src="server-room.js?v=2"></script>
+  <script defer src="server-room.js?v=3"></script>
   <script defer src="reactions.js?v=1"></script>
   <script defer src="stickers.js?v=2"></script>
   <script defer src="tournaments.js?v=4"></script>
-  <script defer src="app.js?v=30"></script>
+  <script defer src="app.js?v=31"></script>
 </head>
 <body>
 <div id="gameViewport">
@@ -43,7 +43,7 @@
 (() => {
   const notice = document.getElementById("bootStatus"), message = document.getElementById("bootMessage");
   const key = "41-startup-retries";
-  const nativeRecovery = /\bSorokOdinAndroid\/1\.3\.2\b/.test(navigator.userAgent);
+  const nativeRecovery = /\bSorokOdinAndroid\/1\.3\.2\b|\bSorokOdinUpdates\/1\b/.test(navigator.userAgent);
   let attempt = 0, timer;
   try {attempt = Number(sessionStorage.getItem(key)) || 0;} catch {}
   function reload(next) {
