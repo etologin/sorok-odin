@@ -472,28 +472,46 @@ const TableBot = (G => {
     for (let index = 0; index < 4; index++) features[168 + index] = priorities[(turn + index) % 4];
   }
 
-  function scorePressure(bids, outcomeValue, roles) {
+  function scorePressure(bids, outcomeValue, roles, respectCapacity) {
     const grades = Array.from({length:16}, (_, mask) => outcomeValue(bids.map((bid, seat) => mask & 1 << seat ? bid : 0)));
     // A contract's impact changes once another contract is made or unreachable.
     const cached = [];
+    const capacityCache = respectCapacity ? new Map() : null;
     return (_, taken, left) => {
-      let complete = 0, possible = 0;
+      let complete = 0, possible = 0, required = 0, packed = 0;
       for (const seat of seats) {
         const need = bids[seat] - taken[seat];
         if (need <= 0) complete |= 1 << seat;
-        else if (need <= left) possible |= 1 << seat;
+        else if (need <= left) {
+          possible |= 1 << seat;
+          if (respectCapacity) {
+            required += need;
+            packed |= need << (seat * 4);
+          }
+        }
       }
       const key = complete | possible << 4;
-      if (cached[key]) return cached[key];
+      // Individually reachable bids can still compete for the same remaining tricks.
+      const contested = respectCapacity && required > left;
+      const capacityKey = packed | left << 16 | complete << 20;
+      const existing = contested ? capacityCache.get(capacityKey) : cached[key];
+      if (existing) return existing;
       const impact = [0, 0, 0, 0];
+      const comparisons = contested ? [0, 0, 0, 0] : null;
+      const cost = contested ? Array.from({length:16}, (_, mask) =>
+        seats.reduce((sum, seat) => sum + (mask & 1 << seat ? (packed >> (seat * 4)) & 15 : 0), 0)) : null;
       for (let mask = possible;; mask = (mask - 1) & possible) {
         const result = grades[complete | mask];
         for (const seat of seats) {
           const bit = 1 << seat;
-          if (possible & bit && !(mask & bit)) impact[seat] += Math.abs(grades[complete | mask | bit] - result);
+          if (possible & bit && !(mask & bit) && (!contested || cost[mask | bit] <= left)) {
+            impact[seat] += Math.abs(grades[complete | mask | bit] - result);
+            if (contested) comparisons[seat]++;
+          }
         }
         if (mask === 0) break;
       }
+      if (contested) for (const seat of seats) impact[seat] /= Math.max(1, comparisons[seat]);
       const total = impact.reduce((sum, value) => sum + value, 0);
       const count = seats.filter(seat => possible & 1 << seat).length;
       const goals = impact.map((value, seat) => {
@@ -502,7 +520,9 @@ const TableBot = (G => {
         const urgency = Math.max(.45, Math.min(2.8, total ? 1.4 * Math.sqrt(count * value / total) : 1.4));
         return (.40 * stake + .60 * urgency) * (roles?.[seat] ?? 1);
       });
-      return cached[key] = goals;
+      if (contested) capacityCache.set(capacityKey, goals);
+      else cached[key] = goals;
+      return goals;
     };
   }
 
@@ -640,7 +660,11 @@ const TableBot = (G => {
     if (phase === "play" && model?.extraPlaySamples) {
       limit = Math.max(limit, Math.min(model.extraPlaySamples, Math.floor(620 / (hand.length * options.length))));
     }
-    const samples = possibleDeals(table, cards, limit, phase === "play" && model?.exactDeals);
+    const racing = phase === "play" && model?.searchRacing && limit >= 8 && options.length >= 4 && hand.length >= 5;
+    const screening = racing ? Math.max(6, Math.ceil(limit / 2)) : 0;
+    const finalists = racing ? Math.ceil(options.length / 2) : 0;
+    const sampleBudget = racing ? Math.max(limit, Math.min(44, screening + Math.floor((limit - screening) * options.length / finalists))) : limit;
+    const samples = possibleDeals(table, cards, sampleBudget, phase === "play" && model?.exactDeals);
     const network = phase === "play" ? model?.playNetwork ?? model?.teamNetwork : model?.teamNetwork;
     const neural = teamValue(table, cards, network);
     const evaluation = model?.position && model.mix
@@ -665,17 +689,34 @@ const TableBot = (G => {
     }
     const score = outcome(table, bids, evaluation);
     const roles = tactics ? partnershipRoles(table.scores, bids).weights : null;
-    const priorities = model?.scorePressure ? scorePressure(bids, score, roles) : pressure;
+    const priorities = model?.scorePressure ? scorePressure(bids, score, roles, model.capacityPressure) : pressure;
     const grade = taken => score(taken) + .14 * (Math.min(bids[turn], taken[turn]) + Math.min(bids[friend], taken[friend]));
     const weights = samples.map(sample => dealWeight(table, cards, sample, model?.tricks));
     const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
     const immediate = tactics ? trickTactics(table, cards, bids, trumpId, samples, weights, totalWeight, roles) : null;
-    const value = best(options, card => samples.reduce((sum, sample, i) => {
+    const search = (id, from, until, sum = 0) => {
+      for (let i = from; i < until; i++) {
+        const result = hand.length <= 2 ? finishValue(table, cards, samples[i], trumpId, id, grade)
+          : grade(simulate(table, cards, samples[i], trumpId, bids, id, turn, priorities));
+        sum += weights[i] * result;
+      }
+      return sum;
+    };
+    if (racing && samples.length > limit) {
+      // Check every move on the same first deals, then spend the remaining search on the finalists.
+      const screenWeight = weights.slice(0, screening).reduce((sum, weight) => sum + weight, 0);
+      const ranked = options.map(card => {
+        const id = idOf[card], sum = search(id, 0, screening);
+        const bonus = -.012 * cardCost(id, trumpId) + neural(id) + (immediate ? tactics * immediate(id) : 0);
+        return {card, id, bonus, sum, score:sum / screenWeight + bonus};
+      }).sort((a, b) => b.score - a.score).slice(0, finalists);
+      const result = best(ranked, move => search(move.id, screening, samples.length, move.sum) / totalWeight + move.bonus);
+      return {type:phase, value:result.card};
+    }
+    const value = best(options, card => {
       const id = idOf[card];
-      const result = hand.length <= 2 ? finishValue(table, cards, sample, trumpId, id, grade)
-        : grade(simulate(table, cards, sample, trumpId, bids, id, turn, priorities));
-      return sum + weights[i] * result;
-    }, 0) / totalWeight - .012 * cardCost(idOf[card], trumpId) + neural(idOf[card]) + (immediate ? tactics * immediate(idOf[card]) : 0));
+      return search(id, 0, samples.length) / totalWeight - .012 * cardCost(id, trumpId) + neural(id) + (immediate ? tactics * immediate(id) : 0);
+    });
     return {type:phase, value};
   }
   function trainingAction(table, weights, aggression, exploration) {

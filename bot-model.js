@@ -4071,6 +4071,8 @@ globalThis.FortyOneBotModel = {
     }
   },
   "scorePressure": true,
+  "capacityPressure": true,
+  "searchRacing": true,
   "teamTactics": 1.25,
   "exactDeals": true,
   "extraPlaySamples": 32,
