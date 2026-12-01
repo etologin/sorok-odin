@@ -1,10 +1,12 @@
 "use strict";
 const RoomAccounts = (() => {
   const service = document.querySelector('meta[name="accounts-endpoint"]')?.content.trim();
+  const reserve = document.querySelector('meta[name="accounts-reserve"]')?.content.trim();
   const key = "41-account-session";
   const isStickerId = id => typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
   const streams = new Map();
-  let profile = null, token, profileRevision = 0;
+  let profile = null, token, profileRevision = 0, primaryRetryAt = 0;
+  const currentService = () => reserve && Date.now() < primaryRetryAt ? reserve : service;
   try {token = localStorage.getItem(key);} catch {}
 
   function save(next) {
@@ -39,6 +41,10 @@ const RoomAccounts = (() => {
     function connect() {
       if (stopped || socket || document.hidden || navigator.onLine === false) return;
       clearTimeout(timer);
+      if (currentService() !== service) {
+        timer = setTimeout(connect, primaryRetryAt - Date.now() + Math.random() * 1000);
+        return;
+      }
       const next = socket = new WebSocket(url);
       let opened = false;
       handshake = setTimeout(() => next.close(), 5000);
@@ -46,6 +52,7 @@ const RoomAccounts = (() => {
         clearTimeout(handshake);
         opened = true;
         failures = 0;
+        primaryRetryAt = 0;
         changed(null);
       };
       next.onmessage = ({data}) => {
@@ -100,10 +107,7 @@ const RoomAccounts = (() => {
     return stream;
   }
 
-  async function call(path, body, authenticated = true, options = {}) {
-    if (!service) throw new Error("Аккаунты пока недоступны.");
-    const stream = streams.get(options.stream ?? path);
-    if (stream?.connected && body?.kind !== "create") return stream.request(path, body, authenticated ? token : undefined, options.timeout);
+  async function httpCall(base, path, body, authenticated, options) {
     const headers = {};
     if (authenticated && token) headers.Authorization = "Bearer " + token;
     const file = body instanceof Blob;
@@ -111,18 +115,46 @@ const RoomAccounts = (() => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), options.timeout ?? 8000);
     try {
-      const response = await fetch(service + path, {
+      const response = await fetch(base + path, {
         method:options.method ?? (body === undefined ? "GET" : "POST"), headers, body:file ? body : JSON.stringify(body),
         credentials:"omit", cache:"no-store", signal:controller.signal, keepalive:options.keepalive
       });
       const payload = await response.json().catch(() => null);
       if (response.ok && payload) return payload;
-      throw apiError(response.status, payload);
+      const error = apiError(response.status, payload);
+      error.unavailable = response.status >= 500 || !payload && (response.ok || response.status === 429);
+      throw error;
     } catch (error) {
       if (error.status) throw error;
-      throw new Error("Связь с сервисом аккаунтов прервалась. Попробуй ещё раз.");
+      const failure = new Error("Связь с сервисом аккаунтов прервалась. Попробуй ещё раз.");
+      failure.unavailable = true;
+      throw failure;
     } finally {
       clearTimeout(timeout);
+    }
+  }
+
+  async function call(path, body, authenticated = true, options = {}) {
+    if (!service) throw new Error("Аккаунты пока недоступны.");
+    const replayable = (options.method ?? (body === undefined ? "GET" : "POST")) === "GET" ||
+      path === "/login" || path.startsWith("/rooms/") && ["create", "join", "sync"].includes(body?.kind);
+    const stream = streams.get(options.stream ?? path);
+    if (stream?.connected && body?.kind !== "create") {
+      try {return await stream.request(path, body, authenticated ? token : undefined, options.timeout);}
+      catch (error) {if (!reserve || !replayable || error.status < 500) throw error;}
+    }
+    const first = currentService();
+    try {return await httpCall(first, path, body, authenticated, options);}
+    catch (error) {
+      if (!reserve || !error.unavailable || navigator.onLine === false) throw error;
+      const second = first === service ? reserve : service;
+      primaryRetryAt = first === service ? Date.now() + 60_000 : 0;
+      if (!replayable) throw error;
+      try {return await httpCall(second, path, body, authenticated, options);}
+      catch (failure) {
+        if (second === service && failure.unavailable) primaryRetryAt = Date.now() + 60_000;
+        throw failure;
+      }
     }
   }
 
@@ -177,7 +209,7 @@ const RoomAccounts = (() => {
     createTournament(body) {return call("/tournaments", body);},
     changeTournament(id, body) {return call("/tournaments/" + id, body);},
     isStickerId,
-    stickerUrl(id) {return service && isStickerId(id) ? service + "/stickers/" + id + "/image" : "";},
+    stickerUrl(id) {return service && isStickerId(id) ? currentService() + "/stickers/" + id + "/image" : "";},
     async stickers() {return (await call("/stickers")).stickers;},
     async saveSticker(file) {
       const name = file.name.replace(/\.[^.]+$/, "").slice(0,32);

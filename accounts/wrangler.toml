@@ -4,12 +4,11 @@ compatibility_date = "2026-11-27"
 
 [vars]
 GAME_ORIGIN = "https://etologin.github.io"
-GAME_MOVED_TO = "https://sorok-odin.tail8cb0f5.ts.net"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "sorok-odin-accounts"
-database_id = "a3ff1521-7c71-4755-a648-2ade69e3aeca"
+database_name = "sorok-odin-live"
+database_id = "54956236-33c3-417d-b779-40e11da08892"
 
 [[ratelimits]]
 name = "AUTH_LIMIT"
@@ -28,3 +27,11 @@ class_name = "GameStream"
 [[migrations]]
 tag = "game-stream-v1"
 new_sqlite_classes = ["GameStream"]
+
+[[durable_objects.bindings]]
+name = "GAME_GATEWAY"
+class_name = "GameGateway"
+
+[[migrations]]
+tag = "game-gateway-v1"
+new_sqlite_classes = ["GameGateway"]

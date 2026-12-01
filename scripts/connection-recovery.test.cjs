@@ -43,6 +43,41 @@ function browser(file, exported, extra = {}) {
   }};
 }
 
+test("the accounts client fails over to the reserve, skips duplicate writes, and returns to the primary", async () => {
+  const primary = "https://primary.example", reserve = "https://reserve.example";
+  const requests = [];
+  let currentTime = 0, primaryDown = true, primaryLimited = false;
+  const document = {querySelector: selector => ({content:selector.includes("accounts-reserve") ? reserve : primary})};
+  const web = browser("accounts.js", "RoomAccounts", {document, Blob, Response, AbortController,
+    Date:{now: () => currentTime}, async fetch(url, options) {
+      requests.push([url, options.method]);
+      if (url.startsWith(primary) && primaryDown) return new Response("Cloudflare Error 1027", {status:429});
+      if (url.startsWith(primary) && primaryLimited) return Response.json({error:"Подожди минуту."}, {status:429});
+      return Response.json(url.includes("/tables") ? {tables:[]} : {ok:true});
+    }});
+  assert.deepEqual(await web.api.tables(), []);
+  assert.deepEqual(requests.slice(0, 2).map(([url]) => new URL(url).origin), [primary,reserve]);
+  await web.api.room("112233", {kind:"sync", token:"same-token"});
+  assert.equal(new URL(requests.at(-1)[0]).origin, reserve);
+
+  currentTime += 61_000;
+  const before = requests.length;
+  await assert.rejects(web.api.room("112233", {kind:"chat", text:"Hi"}), {status:429});
+  assert.equal(requests.length - before, 1);
+  assert.equal(new URL(requests.at(-1)[0]).origin, primary);
+  await web.api.room("112233", {kind:"sync", token:"same-token"});
+  assert.equal(new URL(requests.at(-1)[0]).origin, reserve);
+
+  primaryDown = false;
+  currentTime += 61_000;
+  await web.api.tables();
+  assert.equal(new URL(requests.at(-1)[0]).origin, primary);
+  primaryLimited = true;
+  const limited = requests.length;
+  await assert.rejects(web.api.room("112233", {kind:"join", token:"same-token"}), {status:429});
+  assert.equal(requests.length - limited, 1);
+});
+
 test("room backs off after a join limit, blocks stale actions offline, and resumes the same identity", async () => {
   const messages = [], failures = [], status = [];
   const web = browser("server-room.js", "ServerRoom", {RoomAccounts:{async room(id, message) {

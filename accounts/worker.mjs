@@ -398,6 +398,68 @@ async function apiResponse(request, env, path, changed, headers = {}, streamRoom
   }
 }
 
+function publishGameChange(binding, context, path, room) {
+  if (!binding || !context) return;
+  const scopes = roomPattern.test(room) ? [path, "/rooms/" + room] : [path];
+  for (const scope of scopes) context.waitUntil(binding.getByName(scope).fetch("https://game-stream.invalid/change", {
+    method:"POST", body:path
+  }).catch(() => {}));
+}
+
+export class GameGateway {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  fetch() {
+    if (this.state.getWebSockets().length >= 4) return new Response(null, {status:429});
+    const [client, server] = Object.values(new WebSocketPair());
+    this.state.acceptWebSocket(server);
+    return new Response(null, {status:101, webSocket:client});
+  }
+
+  async webSocketMessage(socket, message) {
+    if (typeof message !== "string" || message.length > 13_400_000) {
+      socket.close(1008, "Invalid gateway request");
+      return;
+    }
+    let data;
+    try {data = JSON.parse(message);} catch {return;}
+    if (!data || !Number.isSafeInteger(data.id)) return;
+    const {id, method, path, authorization, contentType, ip, data:body} = data;
+    let response;
+    try {
+      if (this.env.GAME_MOVING || this.env.GAME_MOVED_TO) throw new ApiError(503, "Переносим игровой сервер.");
+      if (!["GET", "POST", "DELETE"].includes(method) || typeof path !== "string" ||
+          !/^\/[a-z0-9/.-]+(?:\?[^\s]*)?$/.test(path) || path.startsWith("//") || path.length > 2048) {
+        throw new ApiError(400, "Проверь данные запроса.");
+      }
+      const headers = new Headers();
+      if (authorization) headers.set("Authorization", authorization);
+      if (contentType) headers.set("Content-Type", contentType);
+      if (ip) headers.set("CF-Connecting-IP", ip);
+      const url = new URL(path, "https://game-gateway.invalid");
+      const request = new Request(url, {method, headers, body:body ? Uint8Array.fromBase64(body) : undefined});
+      response = await apiResponse(request, this.env, url.pathname,
+        (changed, room) => publishGameChange(this.env.GAME_STREAM, this.state, changed, room));
+    } catch (error) {
+      response = Response.json({error:error instanceof ApiError ? error.message : "Игровой сервер временно недоступен."},
+        {status:error instanceof ApiError ? error.status : 503});
+    }
+    try {
+      const type = response.headers.get("Content-Type");
+      const cache = response.headers.get("Cache-Control");
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      socket.send(JSON.stringify({id, status:response.status, type, cache, data:bytes.toBase64()}));
+    } catch {}
+  }
+
+  webSocketClose(socket, code) {
+    if (code !== 1006) socket.close();
+  }
+}
+
 export class GameStream {
   constructor(state, env) {
     this.state = state;
@@ -487,6 +549,17 @@ export default {
       "Vary": "Origin"
     };
     if (request.method === "OPTIONS") return new Response(null, {status:204, headers});
+    const path = new URL(request.url).pathname;
+    if (path === "/server-gateway") {
+      const key = env.GAME_GATEWAY_KEY;
+      const supplied = request.headers.get("Authorization")?.slice(7);
+      if (!key || !env.GAME_GATEWAY || request.headers.get("Upgrade")?.toLowerCase() !== "websocket" ||
+          !request.headers.get("Authorization")?.startsWith("Bearer ") || supplied.length !== key.length ||
+          !crypto.subtle.timingSafeEqual(encoder.encode(supplied), encoder.encode(key))) {
+        return new Response(null, {status:403, headers});
+      }
+      return env.GAME_GATEWAY.getByName("reserve").fetch(request);
+    }
     if (env.GAME_MOVING) {
       return Response.json({error:"Переносим игровой сервер. Попробуй подключиться чуть позже."}, {status:503, headers});
     }
@@ -500,18 +573,11 @@ export default {
         return Response.json({error:"Игровой сервер временно недоступен."}, {status:503, headers});
       }
     }
-    const path = new URL(request.url).pathname;
     const binding = env.GAME_STREAM;
     if (binding && request.method === "GET" && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       const scope = gameStreamScope(path);
       if (scope) return binding.getByName(scope).fetch(request);
     }
-    return apiResponse(request, env, path, (changed, room) => {
-      if (!binding || !ctx) return;
-      const scopes = roomPattern.test(room) ? [changed, "/rooms/" + room] : [changed];
-      for (const scope of scopes) ctx.waitUntil(binding.getByName(scope).fetch("https://game-stream.invalid/change", {
-        method:"POST", body:changed
-      }).catch(() => {}));
-    }, headers);
+    return apiResponse(request, env, path, (changed, room) => publishGameChange(binding, ctx, changed, room), headers);
   }
 };
