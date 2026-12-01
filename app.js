@@ -66,6 +66,50 @@
         <td>${esc(player.name || player.login)}</td><td>${player.rating}</td><td>${player.wins}</td></tr>`).join("")}</tbody></table>`;
     }).catch(error => {content.textContent = error.message;});
   }
+  function openStatistics() {
+    showModal('<h2>Статистика игроков</h2><p class="muted stats-scope">Рейтинговые партии и турниры</p><div id="playerStats"><p role="status">Загружаем…</p></div>');
+    const panel = $("playerStats");
+    const points = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:1});
+    const percent = new Intl.NumberFormat("ru-RU", {style:"percent", maximumFractionDigits:0});
+    const format = value => value === null ? "—" : points.format(value);
+    const titles = {rat:"Крысиный король", sniper:"Слепой снайпер", curry:"Стэф Карри"};
+    A.statistics().then(({players, rules}) => {
+      if (!panel.isConnected || !dialog.open) return;
+      if (!players.length) {
+        panel.textContent = "Статистика появится после первой сыгранной раздачи.";
+        return;
+      }
+      panel.innerHTML = `<label class="stats-picker">Игрок
+        <select id="statsPlayer">${players.map((player, i) => `<option value="${i}">${esc(player.name)}</option>`).join("")}</select></label>
+        <div id="statsSummary" aria-live="polite"></div>
+        <details class="stats-rules"><summary>Как считаются звания</summary>
+          <p>Звания начисляются от ${rules.minimumRounds} сыгранных раздач.</p>
+          <ul>
+            <li><strong>${titles.rat}</strong> в среднем берёт минимум на ${format(rules.ratGap)} взятку больше своей ставки.</li>
+            <li><strong>${titles.sniper}</strong> при чужом козыре ставит в среднем минимум на ${format(rules.sniperGap)} выше, чем при своём. Нужно хотя бы по ${rules.minimumTrumpRounds} раздачи со своим и чужим козырем.</li>
+            <li><strong>${titles.curry}</strong> держит самую высокую среднюю ставку среди игроков с достаточным числом раздач. При равенстве звание ждёт единоличного лидера.</li>
+          </ul>
+        </details>`;
+      const select = $("statsPlayer");
+      const mine = players.findIndex(player => player.login === A.profile?.login);
+      if (mine >= 0) select.value = String(mine);
+      const item = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
+      const paint = () => {
+        const player = players[Number(select.value)];
+        $("statsSummary").innerHTML = `${player.titles.length ? `<ul class="stats-titles" aria-label="Звания">${player.titles.map(title => `<li>${titles[title]}</li>`).join("")}</ul>` : ""}
+          <dl class="stats-values">
+            ${item("Средняя ставка", format(player.bid))}
+            ${item("Средние взятки", format(player.tricks))}
+            ${item("Выполнение ставки", percent.format(player.metBid))}
+            ${item("Раздачи", points.format(player.rounds))}
+            ${item(`Ставка при своём козыре · ${player.ownRounds}`, format(player.ownBid))}
+            ${item(`Ставка при чужом козыре · ${player.otherRounds}`, format(player.otherBid))}
+          </dl>`;
+      };
+      select.onchange = paint;
+      paint();
+    }).catch(error => {panel.textContent = error.message;});
+  }
   function paintAccount() {
     const control = $("account");
     control.hidden = !A.enabled;
@@ -246,7 +290,7 @@
     screen.innerHTML = `<section class="home"><div class="homecopy">
       <div class="motif" aria-hidden="true">${G.suits.map(s => G.symbols[s]).join(" ")}</div><h1>Сорок <br>один</h1>
       <p>Парная карточная игра до 41 очка. Собери друзей за одним столом.</p>
-      <div class="actions">${saved.length ? button("resumeTable","Вернуться к партии") : ""}${button("friends","Играть с друзьями")}${button("practice","Сыграть с ботами","secondary")}${A.enabled ? button("tournaments","Турниры","secondary") + button("leaders","Рейтинг игроков","quiet") : ""}${download}</div>
+      <div class="actions">${saved.length ? button("resumeTable","Вернуться к партии") : ""}${button("friends","Играть с друзьями")}${button("practice","Сыграть с ботами","secondary")}${A.enabled ? button("tournaments","Турниры","secondary") + button("leaders","Рейтинг игроков","quiet") + button("statistics","Статистика игроков","quiet") : ""}${download}</div>
       ${version ? `<small class="muted apk-version">Версия APK ${esc(version)}</small>` : ""}
       </div><div class="art" aria-hidden="true"><div class="orbit"></div>${card("s13","hero-card back")}${card("h14","hero-card front")}</div></section>`;
     on("practice", () => {
@@ -256,6 +300,7 @@
     on("friends", () => setup());
     on("resumeTable", () => {if (saved.length === 1) reopenTable(saved[0]); else setup();});
     on("leaders", () => openLeaders());
+    on("statistics", openStatistics);
     on("tournaments", () => showTournaments());
     if (message) showModal(`<h2>Комната закрыта</h2><p>${esc(message)}</p>`);
   }

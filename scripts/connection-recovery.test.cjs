@@ -417,3 +417,62 @@ test("ranked recovery keeps the result and does not award the rating twice", asy
     assert.deepEqual(spectator.state.hand, []);
   } finally {database.close();}
 });
+
+test("player statistics backfill older deals, follow the dealer across redeals, and survive a restore", () => {
+  const db = new DatabaseSync(":memory:");
+  const migration = source("accounts/migrations/0004_player_statistics.sql");
+  const schema = source("accounts/schema.sql");
+  const migrationStart = schema.indexOf("CREATE TABLE IF NOT EXISTS player_match_stats");
+  const roster = ["first","second","third","fourth"];
+  const history = [
+    {number:1,bids:[2,4,3,4],tricks:[5,1,4,3]},
+    {number:3,bids:[3,2,4,3],tricks:[4,2,4,3]}
+  ];
+  const game = {number:4,dealer:2,history};
+  try {
+    db.exec(schema.slice(0, migrationStart));
+    const addUser = db.prepare("INSERT INTO accounts (id,login,login_key,salt,password_hash) VALUES (?,?,?,?,?)");
+    roster.forEach(name => addUser.run(name,name,name,"",""));
+    const addMatch = db.prepare("INSERT INTO ranked_matches (id,room,host_seat,roster,names,game) VALUES (?,?,?,?,?,?)");
+    const insert = () => addMatch.run("test-match","112233",0,JSON.stringify(roster),JSON.stringify(roster),JSON.stringify(game));
+    insert();
+    db.exec(migration);
+    const stats = account => db.prepare("SELECT * FROM player_match_stats WHERE match_id=? AND account_id=?").get("test-match",account);
+    assert.equal(stats("first").rounds, 2);
+    assert.equal(stats("first").bid_total, 5);
+    assert.equal(stats("first").trick_total, 9);
+    assert.equal(stats("first").own_bid_total, 2);
+    assert.equal(stats("first").other_bid_total, 3);
+    assert.equal(stats("third").own_bid_total, 4);
+    assert.equal(stats("fourth").own_rounds, 0);
+    db.exec("DELETE FROM ranked_matches WHERE id='test-match'");
+    insert();
+    assert.equal(stats("first").rounds, 2);
+    history.push({number:4,bids:[3,3,3,2],tricks:[2,3,3,5]});
+    db.prepare("UPDATE ranked_matches SET game=? WHERE id='test-match'").run(JSON.stringify(game));
+    assert.equal(stats("fourth").rounds, 3);
+    assert.equal(stats("fourth").own_bid_total, 2);
+    assert.equal(stats("fourth").met_bid, 2);
+  } finally {db.close();}
+});
+
+test("statistics use minimum samples, a player's own trump comparison, and a unique top bidder", async () => {
+  const {playerStatistics} = await import("../accounts/statistics.mjs");
+  const stats = (login, bid_total, trick_total, rounds = 10, trump = [3,9,7,bid_total-9]) => ({
+    login, name:login, bid_total, trick_total, rounds, met_bid:rounds,
+    own_rounds:trump[0], own_bid_total:trump[1], other_rounds:trump[2], other_bid_total:trump[3]
+  });
+  const rows = [
+    stats("Дауки",25,39),
+    stats("Муза",32,32,10,[3,8,7,24]),
+    stats("Стэф",46,33),
+    stats("Мало игр",15,30,2,[0,0,2,15])
+  ];
+  const read = () => playerStatistics({prepare:() => ({all:() => ({results:rows})})});
+  const {players} = await read();
+  assert.equal(players[0].bid,2.5);
+  assert.equal(players[0].tricks,3.9);
+  assert.deepEqual(players.map(player => player.titles),[["rat"],["sniper"],["sniper","curry"],[]]);
+  rows.push(stats("Ничья",92,65,20,[5,20,15,72]));
+  assert.equal((await read()).players.some(player => player.titles.includes("curry")),false);
+});

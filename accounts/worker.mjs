@@ -1,3 +1,4 @@
+import {playerStatistics} from "./statistics.mjs";
 import Game from "../game.js";
 import {stickerImage, stickerLibrary} from "./stickers.mjs";
 import {createTournament, listTournamentHistory, listTournamentLeaders, listTournaments, manageTournament, readTournament, settleTournament} from "./tournaments.mjs";
@@ -334,6 +335,7 @@ async function endpoint(request, env, path, changed, streamRoom) {
       WHERE wins + losses > 0 ORDER BY rating DESC, wins DESC, login_key LIMIT 50`).all();
     return {players:results};
   }
+  if (method === "GET" && path === "/statistics") return playerStatistics(db);
   const matchRoute = path.match(/^\/matches\/([0-9a-f-]+)(\/seat)?$/);
   if (matchRoute && idPattern.test(matchRoute[1]) && ["GET", "POST"].includes(method)) {
     const [ , id, seatPath] = matchRoute;

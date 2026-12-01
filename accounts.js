@@ -194,6 +194,7 @@ const RoomAccounts = (() => {
       return updated;
     },
     async leaders() {return (await call("/leaders", undefined, false)).players;},
+    statistics() {return call("/statistics", undefined, false);},
     async tournamentLeaders() {return (await call("/tournaments/leaders", undefined, false)).players;},
     async tournaments(mine = false) {
       return (await call("/tournaments?view=current" + (mine ? "&scope=mine" : ""), undefined, mine)).tournaments;
