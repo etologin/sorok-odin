@@ -595,6 +595,34 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   min-width: 0;
 }
 .reaction-dock .quiet { padding: 2px; min-height: 32px; font-size: 19px; line-height: 1; }
+.audience-bar { display: grid; flex: 1 1 8rem; min-width: 0; gap: 4px; }
+.audience-bar[hidden] { display: none; }
+.audience-bar:has(.audience-controls) { flex-basis: 14rem; }
+.audience-controls { display: flex; flex-wrap: wrap; gap: 3px; }
+.audience-controls .quiet { min-height: 30px; padding: 2px 4px; font-size: 18px; line-height: 1; }
+.audience-controls [data-reaction] { min-width: 27px; }
+.audience-controls #stickers { padding-inline: 7px; font-size: 12px; }
+.spectator-reaction {
+  display: flex;
+  min-height: 42px;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 2px 5px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #102e26;
+}
+.spectator-reaction:empty { visibility: hidden; }
+.spectator-sender { min-width: 0; }
+.gamebar .spectator-sender small { margin: 0; color: var(--soft); font-size: 10px; }
+.spectator-sender strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spectator-reaction .table-sticker { padding: 0; }
+.spectator-reaction .sticker-art { width: 36px; height: 36px; }
+.spectator-reaction .sticker-card { gap: 1px; padding: 2px; }
+.spectator-reaction .sticker-card b { font-size: 15px; }
+.spectator-reaction .sticker-card small { font-size: 6px; }
 .seat-avatar { position: relative; display: inline-flex; flex: 0 0 auto; }
 .avatar-afk {
   position: absolute;
@@ -637,6 +665,7 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .game-screen .table-audio .voice-controls { justify-content: center; }
 @container game (orientation: portrait) {
   .dice-stage .turn-area { order: 4; display: grid; grid-template-columns: minmax(0, 1fr) minmax(94px,34%); align-items: start; gap: 6px; }
+  .dice-stage .turn-area:not(:has(.game-tools)) { grid-template-columns: minmax(0, 1fr); }
   .dice-stage .turn-area .controls { grid-area: 1 / 1; }
   .dice-stage .turn-area .game-tools { grid-area: 1 / 2; justify-content: start; align-content: start; gap: 4px; }
   .dice-stage .game-tools .quiet { padding-inline: 6px; }

@@ -1364,7 +1364,6 @@
       else if (message.kind === "chat" || message.kind === "reaction" || message.kind === "sticker") {
         if (Date.now() - member.lastChat < 650) return;
         const reaction = message.kind !== "chat";
-        if (reaction && member.seat === null) return;
         let text = message.text, sticker;
         if (message.kind === "reaction" && !reactions.has(text)) return;
         if (message.kind === "sticker") {
@@ -1437,6 +1436,11 @@
   function reactionFace(text) {
     return text === "🫪" ? '<img class="reaction-face" src="assets/reaction-distorted.png" alt="">' : esc(text);
   }
+  function reactionMarkup(entry) {
+    return TableStickers.valid(entry.sticker)
+      ? `<span class="table-sticker" role="img" aria-label="${esc(TableStickers.label(entry.sticker))}">${TableStickers.art(entry.sticker)}</span>`
+      : `<span class="reaction-emoji" data-emoji="${esc(entry.text)}" role="img" aria-label="${esc(reactions.get(entry.text) || entry.text)}">${reactionFace(entry.text)}</span>`;
+  }
   function hasCompanyAtTable() {
     return Boolean(room) && seats.filter(i => players[i] || (awayUntil[i] || 0) > Date.now()).length > 1;
   }
@@ -1447,9 +1451,15 @@
     const now = chatClock ? chatClock.time + performance.now() - chatClock.received : Date.now();
     const latest = new Map(), latestReaction = new Map();
     const showEmojis = hasCompanyAtTable();
+    let spectatorReaction;
     for (const entry of chat) {
+      if (!(expires(entry) > now)) continue;
+      if (entry.reaction && entry.seat === null) {
+        spectatorReaction = entry;
+        continue;
+      }
       if (entry.reaction && !entry.sticker && !showEmojis) continue;
-      if (seats.includes(entry.seat) && entry.name === (players[entry.seat] || displayName(entry.seat)) && expires(entry) > now) {
+      if (seats.includes(entry.seat) && entry.name === (players[entry.seat] || displayName(entry.seat))) {
         (entry.reaction ? latestReaction : latest).set(entry.seat, entry);
       }
     }
@@ -1462,22 +1472,33 @@
       const signature = entry ? `${entry.time}:${entry.sticker || entry.text}` : "";
       if (signature === (avatar.dataset.reaction || "")) continue;
       avatar.dataset.reaction = signature;
-      avatar.innerHTML = !signature ? "" : TableStickers.valid(entry.sticker)
-        ? `<span class="table-sticker">${TableStickers.art(entry.sticker)}</span>`
-        : `<span class="reaction-emoji" data-emoji="${esc(entry.text)}">${reactionFace(entry.text)}</span>`;
+      avatar.innerHTML = entry ? reactionMarkup(entry) : "";
+    }
+    const audience = $("spectatorReaction");
+    if (audience) {
+      $("audienceBar").hidden = seat !== null && watchers.length === 0 && !spectatorReaction;
+      const entry = spectatorReaction;
+      const signature = entry ? JSON.stringify([entry.time, entry.name, entry.sticker || entry.text]) : "";
+      if (signature !== (audience.dataset.reaction || "")) {
+        audience.dataset.reaction = signature;
+        audience.innerHTML = entry ? `<span class="spectator-sender"><small>Зритель</small><strong>${esc(entry.name)}</strong></span>
+          ${reactionMarkup(entry)}` : "";
+      }
     }
     const visible = [...latest.values(), ...latestReaction.values()];
+    if (spectatorReaction && audience) visible.push(spectatorReaction);
     if (visible.length) speechTimer = setTimeout(updateSpeech, Math.max(25, Math.min(...visible.map(e => expires(e) - now))));
     function expires(entry) {return entry.time + (entry.sticker ? 6000 : entry.reaction ? 3000 : 5000);}
   }
   function sendReaction(text, sticker) {
-    if (seat === null || waitingForState || !state || !sticker && !hasCompanyAtTable()) return false;
+    if (!room || waitingForState || !state || seat !== null && !sticker && !hasCompanyAtTable()) return false;
     if (mode === "guest" || network?.cloud) return network?.send(sticker ? {kind:"sticker", id:sticker} : {kind:"reaction", text});
+    if (seat === null) return false;
     const last = chat.findLast(entry => entry.seat === seat && entry.reaction);
     return Date.now() - (last?.time ?? 0) > 650 && addChat(players[seat], seat, text, true, sticker);
   }
   function openStickers(pane = "common") {
-    const send = room && seat !== null && state ? id => sendReaction(TableStickers.label(id), id) : null;
+    const send = room && state ? id => sendReaction(TableStickers.label(id), id) : null;
     TableStickers.open({present:showModal, signIn:() => openAccount(), send, escape:esc, pane});
   }
   function openChat() {
@@ -1958,14 +1979,20 @@
     const hand = seat === null ? "" : renderHand(g.hand, {selectable, playable, legal});
     const pauseButton = seat !== null && "pause" in g && g.phase !== "over" && !g.pause && !waitingForState
       ? button("pauseGame", "Перекур", "quiet") : "";
-    const reactionDock = `<div class="reaction-dock" role="group" aria-label="Быстрые эмоции">${[...reactions].map(([text, label]) =>
-      `<button type="button" data-reaction="${text}" aria-label="${label}" class="quiet">${reactionFace(text)}</button>`).join("")}</div>`;
+    const watchingRoom = Boolean(room && seat === null);
+    const reactionButtons = [...reactions].map(([text, label]) =>
+      `<button type="button" data-reaction="${text}" aria-label="${label}" class="quiet">${reactionFace(text)}</button>`).join("");
+    const audience = room ? `<div class="audience-bar" id="audienceBar"${watchingRoom || watchers.length ? "" : " hidden"}>
+      ${watchingRoom ? `<div class="audience-controls" role="group" aria-label="Быстрые эмоции зрителя">
+        ${reactionButtons}${button("stickers", "Стикеры", "quiet")}</div>` : ""}
+      <div id="spectatorReaction" class="spectator-reaction" role="status"></div></div>` : "";
     const tools = `<div class="game-tools actions">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}
       ${room && seat !== null ? button("stickers", "Стикеры", "quiet") : ""}
       ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div>`;
     const trump = g.dice ? "" : trumpBadge(g);
     screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}${g.dice ? " dice-stage" : ""}">
-      <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>${g.dice ? "" : tools}</div>
+      <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>
+        ${audience}${g.dice && !watchingRoom ? "" : tools}</div>
       <div class="game-stage">
       <div class="felt">${trump}${players.map((_,i) => {
         const bot = isBot(i, g);
@@ -1994,8 +2021,8 @@
         ${statusMarkup()}
         <div class="turn-area">
         <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>
-        ${g.dice ? tools : ""}</div>
-        ${seat !== null && hasCompanyAtTable() ? reactionDock : ""}
+        ${g.dice && !watchingRoom ? tools : ""}</div>
+        ${seat !== null && hasCompanyAtTable() ? `<div class="reaction-dock" role="group" aria-label="Быстрые эмоции">${reactionButtons}</div>` : ""}
         ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;
     on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}<div class="score-history">${scoreHistory()}</div>
       ${mode === "guest" && room ? button("syncGame", "Обновить стол", "quiet") : ""}`));

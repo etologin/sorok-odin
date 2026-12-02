@@ -285,7 +285,7 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
       const expected = game?.phase === "play" && game.turn === player && `${code}:${game.number}:${player}:${game.hands.map(hand => hand.length).join(".")}`;
       const rankedKey = state.match && typeof body.key === "string" && body.key.startsWith(`${state.match}:`) && Number(body.key.split(":")[2]) === player;
       if (body.key === expected || rankedKey) state.preview = body.raised === true ? body.key : null;
-    } else if (["chat", "reaction", "sticker"].includes(kind) && (kind === "chat" || player >= 0)) {
+    } else if (["chat", "reaction", "sticker"].includes(kind)) {
       const cooldown = kind === "chat" ? "lastChat" : "lastReaction";
       if (now - (member[cooldown] ?? 0) >= 650) {
         const sticker = kind === "sticker" && typeof body.id === "string" && (uuid.test(body.id) || stickers.has(body.id)) ? body.id : null;

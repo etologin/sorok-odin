@@ -311,6 +311,38 @@ test("a spectator cannot advance the game after every seated player disconnects"
   } finally {database.close();}
 });
 
+test("spectators can send validated emojis and stickers without an occupied seat", async t => {
+  const {serveRoom} = await import("../accounts/rooms.mjs");
+  const database = roomDatabase();
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const send = (key, kind, body = {}) => serveRoom(database, "544332", {kind, ...body}, key, null);
+  try {
+    await send("host", "create", {name:"Хозяин"});
+    const spectator = await send("viewer", "join", {watch:true, name:"Зритель А"});
+    assert.equal(spectator.seat, null);
+    assert.equal((await send("unknown", "reaction", {text:"🤣"})).status, 403);
+    assert.deepEqual((await send("viewer", "reaction", {text:"invalid"})).chat, []);
+
+    const sent = await send("viewer", "reaction", {text:"🤣"});
+    assert.equal(sent.seat, null);
+    assert.deepEqual(sent.chat.map(({seat, name, text, reaction}) => ({seat, name, text, reaction})),
+      [{seat:null, name:"Зритель А", text:"🤣", reaction:true}]);
+    const throttled = await send("viewer", "sticker", {id:"nice"});
+    assert.equal(throttled.chat.length, 1);
+
+    now += 700;
+    await send("viewer", "sticker", {id:"nice"});
+    now += 700;
+    const personal = crypto.randomUUID();
+    await send("viewer", "sticker", {id:personal});
+    const host = await send("host", "sync");
+    assert.deepEqual(host.chat.slice(1).map(({seat, sticker}) => ({seat, sticker})),
+      [{seat:null, sticker:"nice"}, {seat:null, sticker:personal}]);
+    assert.deepEqual(host.players, ["Хозяин", null, null, null]);
+  } finally {database.close();}
+});
+
 test("custom scores survive the dice and a full table can play without accounts when rating is off", async () => {
   const {serveRoom} = await import("../accounts/rooms.mjs");
   const Game = require("../game.js");
