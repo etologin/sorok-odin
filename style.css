@@ -597,8 +597,8 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .reaction-dock .quiet { padding: 2px; min-height: 32px; font-size: 19px; line-height: 1; }
 .audience-bar { display: grid; flex: 1 1 8rem; min-width: 0; gap: 4px; }
 .audience-bar[hidden] { display: none; }
-.audience-bar:has(.audience-controls) { flex-basis: 14rem; }
-.audience-controls { display: flex; flex-wrap: wrap; gap: 3px; }
+.watching-room .audience-bar { flex-basis: 14rem; }
+.audience-controls { order: 5; display: flex; flex-wrap: wrap; gap: 3px; }
 .audience-controls .quiet { min-height: 30px; padding: 2px 4px; font-size: 18px; line-height: 1; }
 .audience-controls [data-reaction] { min-width: 27px; }
 .audience-controls #stickers { padding-inline: 7px; font-size: 12px; }
@@ -846,6 +846,11 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
     border-radius: 23px;
   }
   .game-screen.without-hand .felt { height: max(165px, calc(100cqh - 57px)); }
+  .game-screen.watching-room .game-stage {
+    grid-template-rows: minmax(165px, 1fr) auto auto;
+    height: calc(100cqh - 54px);
+  }
+  .game-screen.watching-room .felt { height: auto; }
   .game-screen .felt::after { width: 72px; height: 72px; font-size: 48px; }
   .game-screen .gamebar h2 { font-size: 19px; }
   .game-screen .gamebar small { margin-top: 1px; font-size: 11px; }

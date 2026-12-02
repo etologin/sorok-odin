@@ -1983,14 +1983,14 @@
     const reactionButtons = [...reactions].map(([text, label]) =>
       `<button type="button" data-reaction="${text}" aria-label="${label}" class="quiet">${reactionFace(text)}</button>`).join("");
     const audience = room ? `<div class="audience-bar" id="audienceBar"${watchingRoom || watchers.length ? "" : " hidden"}>
-      ${watchingRoom ? `<div class="audience-controls" role="group" aria-label="Быстрые эмоции зрителя">
-        ${reactionButtons}${button("stickers", "Стикеры", "quiet")}</div>` : ""}
       <div id="spectatorReaction" class="spectator-reaction" role="status"></div></div>` : "";
+    const audienceControls = watchingRoom ? `<div class="audience-controls" role="group" aria-label="Быстрые эмоции зрителя">
+      ${reactionButtons}${button("stickers", "Стикеры", "quiet")}</div>` : "";
     const tools = `<div class="game-tools actions">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}
       ${room && seat !== null ? button("stickers", "Стикеры", "quiet") : ""}
       ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div>`;
     const trump = g.dice ? "" : trumpBadge(g);
-    screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}${g.dice ? " dice-stage" : ""}">
+    screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}${g.dice ? " dice-stage" : ""}${watchingRoom ? " watching-room" : ""}">
       <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>
         ${audience}${g.dice && !watchingRoom ? "" : tools}</div>
       <div class="game-stage">
@@ -2016,6 +2016,7 @@
       <div class="middle">${g.dice ? showDice(g.dice) : g.trick.map(p => card(p.card,`trickcard t${relative(p.seat)}`)).join("")}</div>
       <div id="speech" class="speech-layer" aria-hidden="true"></div></div>
       ${hand ? `<div class="game-hand">${hand}</div>` : ""}
+      ${audienceControls}
       ${room ? `<div class="table-audio">${voicePanel()}</div>` : ""}</div>
       <div class="game-sidebar">
         ${statusMarkup()}
