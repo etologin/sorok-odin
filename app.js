@@ -25,6 +25,7 @@
   let mode = "home", network, players, game, state, seat = 0;
   let room = "", nickname = "", revision = 0, timer, networkStatus = "", waitingForState = false;
   let seatTokens = [], chat = [], chatClock, selectedCard = null, selectedDecision = null, hostSeat = 0, seating = "random", speechTimer;
+  let skipConfirmation = false, selectionRound, automaticTurn;
   let profileAvatar = "fox", seatAvatars = [];
   let voiceRoster = [], watchers = [], seatNames = [], awayUntil = [];
   let botsEnabled = true, reseating = false, seatSwap = null, cardPreview = null, effectTimer, seatExpiryTimer;
@@ -44,6 +45,7 @@
   }, voiceChanged);
   try {
     nickname = localStorage.getItem("41-name") || "";
+    skipConfirmation = localStorage.getItem("41-skip-confirmation") === "1";
     const savedAvatar = localStorage.getItem("41-avatar");
     profileAvatar = isPhotoAvatar(savedAvatar) ? savedAvatar : avatarId(savedAvatar);
   } catch {}
@@ -236,6 +238,7 @@
     <li>При личном счёте от 30 очков нужно заявить хотя бы 3 взятки, от 40 — 4, от 50 — 5 и так далее, до 13.</li>
     <li>Ходи в масть первой карты. Если такой масти нет, выбирай любую карту. Берёт старший козырь или старшая карта масти хода. Победитель взятки ходит следующим.</li>
     <li>Взял не меньше ставки — прибавь её стоимость, недобрал — вычти. Лишние взятки дополнительных очков не дают.</li>
+    <li>Если все выполнили ставки, оставшиеся карты открываются и раздача заканчивается со словом «По домам». Когда оставшиеся взятки уже не меняют победившую пару, партия тоже заканчивается досрочно.</li>
     <li>Пара побеждает, когда у одного 41 очко или больше, а у напарника счёт выше нуля. При одновременной победе сравниваются суммы пар. Если равны, играется ещё одна раздача.</li></ol>`));
   function clean() {
     tournamentView?.close();
@@ -262,6 +265,7 @@
     old?.stop();
     game = null; state = null; room = ""; mode = "home"; seat = 0; revision = 0;
     seatTokens = []; chat = []; chatClock = null; selectedCard = null; selectedDecision = null; networkStatus = ""; waitingForState = false;
+    selectionRound = automaticTurn = undefined;
     hostSeat = 0; seating = "random"; seatAvatars = []; voiceRoster = [];
     watchers = []; seatNames = []; awayUntil = [];
     botsEnabled = true; reseating = false; seatSwap = null; cardPreview = null;
@@ -385,10 +389,11 @@
   }
   function playSelectedCard() {
     const value = selectedCard;
-    if (!value) return;
+    if (!value) return false;
     selectCard(null);
-    announceSelection(false);
-    action("play", value);
+    if (action("play", value)) return true;
+    selectCard(value);
+    return false;
   }
   function selectionKey(table) {
     if (table?.phase !== "play" || table.pause) return null;
@@ -407,6 +412,30 @@
   }
   function canSelectBid(table) {
     return table.phase === "bid" && seat !== null && table.bids[seat] === null;
+  }
+  function submitDecision() {
+    const decision = selectedDecision;
+    if (!decision) return false;
+    selectedDecision = null;
+    if (action(decision.phase, decision.value)) return true;
+    selectedDecision = decision;
+    return false;
+  }
+  function scheduleAutomaticChoice(table) {
+    if (!skipConfirmation || seat === null || table.turn !== seat || table.pause || waitingForState) return;
+    const key = `${ranked?.version ?? revision}:${table.number}:${table.phase}:${seat}`;
+    if (automaticTurn === key) return;
+    const cardReady = table.phase === "play" && G.legal(table.hand, table.trick).includes(selectedCard);
+    const decisionReady = selectedDecision?.phase === table.phase &&
+      (table.phase === "trump" || canSelectBid(table));
+    if (!cardReady && !decisionReady) return;
+    const choice = cardReady ? selectedCard : selectedDecision;
+    queueMicrotask(() => {
+      if (!skipConfirmation || state !== table || automaticTurn === key ||
+          choice !== (cardReady ? selectedCard : selectedDecision)) return;
+      automaticTurn = key;
+      if (!(cardReady ? playSelectedCard() : submitDecision())) automaticTurn = undefined;
+    });
   }
   function wireDecision(table) {
     const phase = table.phase;
@@ -428,13 +457,13 @@
       const value = valueOf(option);
       selectedDecision = phase === "bid" && selectedDecision?.value === value ? null : {phase, value};
       paint();
+      scheduleAutomaticChoice(table);
     };
     confirm.onclick = () => {
       const value = selectedDecision?.value;
       if (!ownTurn || value === undefined) return;
-      selectedDecision = null;
+      submitDecision();
       paint();
-      action(phase, value);
     };
     paint();
   }
@@ -748,6 +777,7 @@
         accountSeats = message.accountSeats;
         networkStatus = message.notice || "";
         waitingForState = false;
+        if (message.notice) automaticTurn = undefined;
         if (previousSeat !== seat) selectedCard = selectedDecision = null;
         const signature = JSON.stringify([seat,revision,players,seatAvatars,seating,botsEnabled,accountSeats,reseating,seatSwap,
           serverInfo.manages,serverInfo.online,serverInfo.bots,serverInfo.free,serverInfo.rated,serverInfo.startScores,networkStatus]);
@@ -769,6 +799,7 @@
         if (message === networkStatus && reconnecting === waitingForState) return;
         networkStatus = message;
         waitingForState = reconnecting;
+        if (reconnecting) automaticTurn = undefined;
         painted = "";
         if (state) render();
         else if (serverInfo) lobby();
@@ -1118,6 +1149,7 @@
     stopRanked();
     state = null;
     selectedCard = selectedDecision = null;
+    automaticTurn = undefined;
     const match = {id, watch, version:-1, error:"", nextPoll:0, lastChange:performance.now(), failures:0};
     ranked = match;
     match.timer = setInterval(() => syncRanked(match), 400);
@@ -1166,6 +1198,7 @@
   }
   function rankError(match, error) {
     if (ranked !== match) return;
+    automaticTurn = undefined;
     const delay = error.status === 429 ? 30000 : Math.min(60000, 1000 * 2 ** match.failures);
     match.nextPoll = performance.now() + delay;
     match.failures = Math.min(6, match.failures + 1);
@@ -1716,9 +1749,10 @@
     broadcast();
   }
   function applyAction(player, action) {
-    if (!G.act(game, player, action)) return;
+    if (!G.act(game, player, action)) return false;
     if (action.type === "trump") game.trumpBy = displayName(player);
     gameChanged();
+    return true;
   }
   function mayResume(player, pause) {
     return player === hostSeat || player === pause.seat || Boolean(serverInfo?.manages && player === seat);
@@ -1811,14 +1845,14 @@
     timer = {id, game:scheduled, revision:scheduledRevision, bot, delayUntil};
   }
   function action(type,value) {
-    if (state?.pause) return;
-    if (ranked) {rankedMove(type, value); return;}
-    if (network?.cloud) {network.send({kind:"action", revision, action:{type,value}}); return;}
-    if (mode === "guest") {
-      if (!waitingForState && seat !== null) network.send({kind:"action", revision, action:{type,value}});
-      return;
+    if (state?.pause || seat === null || waitingForState) return false;
+    if (ranked) {
+      if (ranked.sending || ranked.error || navigator.onLine === false) return false;
+      rankedMove(type, value);
+      return true;
     }
-    applyAction(seat, {type,value});
+    if (network?.cloud || mode === "guest") return network.send({kind:"action", revision, action:{type,value}});
+    return applyAction(seat, {type,value});
   }
   function scoreTable() {
     return `<table class="scores"><thead><tr><th>Игрок</th><th>Ставка</th><th>Взятки</th><th>Очки</th></tr></thead><tbody>${players.map((_,i) =>
@@ -1936,7 +1970,7 @@
       title = mine ? "Твой ход" : `Ходит ${displayName(g.turn)}`;
       if (mine) {
         detail = g.trick.length ? `Масть хода — ${G.suitNames[G.suit(g.trick[0].card)].toLowerCase()}` : "Выбирай любую карту";
-        choices = button("playCard", "Сыграть");
+        if (!skipConfirmation) choices = button("playCard", "Сыграть");
       }
     } else if (g.phase === "trick") title = `Взятку ${mine ? "берёшь ты" : "берёт " + displayName(g.turn)}`;
     else {
@@ -1947,11 +1981,11 @@
       if (ranked) {
         if (g.phase === "over") {
           detail = mode === "tournament" ? "Результат учтён в серии. Турнирные очки начисляются после определения всех мест." : "Рейтинг обновлён.";
-          if (managesTable()) choices = button("advance", "К рассадке");
+          if (managesTable()) choices = button("advance", "Следующая игра");
           if (mode === "tournament") choices = button("advance", "К сетке турнира");
         } else if (seat !== null) choices = button("advance", "Следующая раздача");
-      } else if (serverInfo && seat !== null) choices = button("advance", g.phase === "over" ? "К рассадке" : "Следующая раздача");
-      else if (mode !== "guest") choices = button("advance", g.phase === "over" ? (mode === "host" ? "К рассадке" : "Новая партия") : "Следующая раздача");
+      } else if (serverInfo && seat !== null) choices = button("advance", g.phase === "over" ? "Следующая игра" : "Следующая раздача");
+      else if (mode !== "guest") choices = button("advance", g.phase === "over" ? "Следующая игра" : "Следующая раздача");
       else detail += " Продолжает ведущий.";
     }
     if (playingPhase(g) && (ranked || players[g.turn]) && serverInfo?.online[g.turn] === false && g.turn !== seat) {
@@ -1963,12 +1997,16 @@
     if (selectingBid || (mine && g.phase === "trump")) {
       const label = g.phase === "trump" ? "Козырная масть" : "Размер ставки";
       choices = `<div class="decision-panel"><div class="choices" role="group" aria-label="${label}">${choices}</div>
-        <button type="button" class="primary" id="confirmDecision" disabled></button></div>`;
+        <button type="button" class="primary" id="confirmDecision" disabled ${skipConfirmation ? "hidden" : ""}></button></div>`;
     }
     return `<div><h3 role="status">${esc(title)}</h3>${detail ? `<p>${esc(detail)}</p>` : ""}</div><div class="choices">${choices}${waitingForState ? "" : takeSeatButton()}</div>`;
   }
   function render() {
     const g = state, relative = i => (i - (seat ?? hostSeat) + 4) % 4;
+    if (selectionRound !== g.number) {
+      selectedCard = selectedDecision = null;
+      selectionRound = g.number;
+    }
     const inPlay = g.phase === "play" || g.phase === "trick";
     const selectable = inPlay && !g.pause && !waitingForState;
     const playable = selectable && g.phase === "play" && g.turn === seat;
@@ -1976,7 +2014,10 @@
     if (!inPlay || !legal.includes(selectedCard)) selectedCard = null;
     GameSound.muteForTrump(g.phase === "trump" && g.turn === seat);
     matchEffect(GameSound.update(g, seat, playingPhase(g) && !waitingForState && g.turn === seat));
-    const hand = seat === null ? "" : renderHand(g.hand, {selectable, playable, legal});
+    const revealed = g.revealedHands;
+    const hand = seat === null || revealed ? "" : renderHand(g.hand, {selectable, playable, legal});
+    const confirmation = seat !== null && !["result","redeal","over"].includes(g.phase)
+      ? `<label class="confirmation-toggle"><input id="skipConfirmation" type="checkbox" ${skipConfirmation ? "checked" : ""}>Без подтверждения</label>` : "";
     const pauseButton = seat !== null && "pause" in g && g.phase !== "over" && !g.pause && !waitingForState
       ? button("pauseGame", "Перекур", "quiet") : "";
     const watchingRoom = Boolean(room && seat === null);
@@ -1994,7 +2035,9 @@
       <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>
         ${audience}${g.dice && !watchingRoom ? "" : tools}</div>
       <div class="game-stage">
-      <div class="felt">${trump}${players.map((_,i) => {
+      <div class="felt${revealed ? " revealed-felt" : ""}">${revealed
+        ? (g.earlyFinish === "homes" ? '<strong class="revealed-caption">По домам</strong>' : "")
+        : trump}${players.map((_,i) => {
         const bot = isBot(i, g);
         const role = seat === null ? (bot ? "Бот" : "Игрок") : i === seat ? "Твоя рука"
           : (relative(i) === 2 ? "Напарник" : "Соперник") + (bot ? " · бот" : "");
@@ -2010,7 +2053,8 @@
             ${acting ? `<span class="turn-badge">${i === seat ? "Твой ход" : "Ходит"}</span>` : ""}
           </div>` : ""}
           ${g.dice ? (g.dice.rolls[i] ? diceRoll(g.dice.rolls[i]) : "") : `<small class="seat-tricks">Ставка ${g.bids[i] ?? "—"} · Взято ${g.tricks[i]}</small>`}
-          ${cardBacks(i, g.counts[i])}
+          ${revealed ? `<div class="revealed-cards" data-revealed-hand="${i}" role="group" aria-label="Карты игрока ${esc(displayName(i))}">
+            ${revealed[i].map(value => card(value, "revealed-card")).join("")}</div>` : cardBacks(i, g.counts[i])}
         </div>`;
       }).join("")}
       <div class="middle">${g.dice ? showDice(g.dice) : g.trick.map(p => card(p.card,`trickcard t${relative(p.seat)}`)).join("")}</div>
@@ -2021,7 +2065,7 @@
       <div class="game-sidebar">
         ${statusMarkup()}
         <div class="turn-area">
-        <div class="controls${g.pause ? " paused" : ""}">${controls()}</div>
+        <div class="controls${g.pause ? " paused" : ""}">${controls()}${confirmation}</div>
         ${g.dice && !watchingRoom ? tools : ""}</div>
         ${seat !== null && hasCompanyAtTable() ? `<div class="reaction-dock" role="group" aria-label="Быстрые эмоции">${reactionButtons}</div>` : ""}
         ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;
@@ -2051,12 +2095,21 @@
     screen.querySelectorAll("[data-reaction]").forEach(control => control.onclick = () => sendReaction(control.dataset.reaction));
     wireDecision(g);
     selectCard(selectedCard);
+    const toggle = $("skipConfirmation");
+    if (toggle) toggle.onchange = () => {
+      skipConfirmation = toggle.checked;
+      try {localStorage.setItem("41-skip-confirmation", skipConfirmation ? "1" : "0");} catch {}
+      render();
+      $("skipConfirmation")?.focus({preventScroll:true});
+    };
     on("playCard", playSelectedCard);
     screen.querySelectorAll("[data-card]:enabled").forEach(b => b.onclick = () => {
       const value = b.dataset.card;
       selectCard(value === selectedCard ? null : value);
-      announceSelection(Boolean(selectedCard));
+      if (skipConfirmation) scheduleAutomaticChoice(g);
+      else announceSelection(Boolean(selectedCard));
     });
+    scheduleAutomaticChoice(g);
   }
   const previous = readSession();
   const savedInvitation = A.enabled && validCode(invitation) ? savedRooms().find(entry => entry.room === invitation) : null;

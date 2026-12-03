@@ -103,13 +103,38 @@ const FortyOne = (() => {
     if (g.pause || g.phase !== "trick") return;
     (g.played ??= []).push(g.trick);
     g.trick = [];
-    if (g.hands[0].length) { g.phase = "play"; return; }
-    g.delta = g.bids.map((b, i) => value(b) * (g.tricks[i] >= b ? 1 : -1));
-    g.scores = g.scores.map((s, i) => s + g.delta[i]);
+    const remaining = g.hands[0].length;
+    const needed = g.bids.map((bid, i) => Math.max(0, bid - g.tricks[i]));
+    const delta = g.bids.map((bid, i) => value(bid) * (needed[i] ? -1 : 1));
+    const scores = g.scores.map((score, i) => score + delta[i]);
+    const team = matchWinner(scores);
+    if (remaining) {
+      if (needed.every(count => count === 0)) g.earlyFinish = "homes";
+      else if (team !== null && winnerIsSet(team, scores, delta, needed, remaining)) g.earlyFinish = "win";
+      else {g.phase = "play"; return;}
+    }
+    g.delta = delta;
+    g.scores = scores;
     g.history ??= [];
     g.history.push({number:g.number, names, bids:[...g.bids], tricks:[...g.tricks], delta:[...g.delta], scores:[...g.scores]});
-    g.winningTeam = matchWinner(g.scores);
+    g.winningTeam = team;
     g.phase = g.winningTeam === null ? "result" : "over";
+  }
+  function winnerIsSet(team, scores, delta, needed, remaining) {
+    const candidates = needed.map((count, i) => i).filter(i => needed[i] > 0 && needed[i] <= remaining);
+    // Once a contract is met it cannot be lost. Test every affordable set of additional contracts.
+    for (let mask = 1; mask < (1 << candidates.length); mask++) {
+      const possible = [...scores];
+      let cost = 0;
+      candidates.forEach((seat, i) => {
+        if (mask & (1 << i)) {
+          cost += needed[seat];
+          possible[seat] -= 2 * delta[seat];
+        }
+      });
+      if (cost <= remaining && matchWinner(possible) !== team) return false;
+    }
+    return true;
   }
   function matchWinner(scores) {
     const totals = [0, 1].map(i => {
@@ -120,7 +145,9 @@ const FortyOne = (() => {
   }
   function view(g, seat) {
     const {hands, ...rest} = g;
-    return {...rest, pause: g.pause ?? null, hand: seat === null ? [] : [...hands[seat]].sort(compareCards), counts: hands.map(h => h.length)};
+    const revealed = g.earlyFinish && (g.phase === "result" || g.phase === "over");
+    return {...rest, pause: g.pause ?? null, hand: seat === null ? [] : [...hands[seat]].sort(compareCards),
+      counts: hands.map(h => h.length), ...(revealed ? {revealedHands:hands.map(hand => [...hand])} : {})};
   }
   return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, shuffle, deal, startDice, diceLeaders, diceResultDelay,
     finishDice, legal, winner, act, collect, matchWinner, view};

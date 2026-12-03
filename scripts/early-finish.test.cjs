@@ -1,0 +1,65 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const Game = require("../game.js");
+
+function afterTrick(tricks, bids, scores = [0,0,0,0]) {
+  const game = Game.deal(null, 0);
+  const remaining = 13 - tricks.reduce((total, count) => total + count, 0);
+  return Object.assign(game, {tricks, bids, scores, phase:"trick",
+    trick:game.hands.map((hand, seat) => ({seat, card:hand[remaining]})),
+    hands:game.hands.map(hand => hand.slice(0, remaining))});
+}
+const names = ["A","B","C","D"];
+
+test("по домам scores a completed set of contracts once and reveals every remaining hand", () => {
+  const game = afterTrick([3,3,3,2], [3,3,3,2]);
+  assert.equal(Game.view(game, null).revealedHands, undefined);
+  Game.collect(game, names);
+  assert.equal(game.phase, "result");
+  assert.equal(game.earlyFinish, "homes");
+  assert.deepEqual(game.scores, [3,3,3,2]);
+  const view = Game.view(game, null);
+  assert.deepEqual(view.revealedHands, game.hands);
+  assert.deepEqual(view.counts, [2,2,2,2]);
+  Game.collect(game, names);
+  assert.equal(game.history.length, 1);
+  const next = Game.deal(game);
+  assert.equal(Game.view(next, null).revealedHands, undefined);
+  assert.deepEqual(next.scores, [3,3,3,2]);
+});
+
+test("a guaranteed winning pair finishes before the remaining cards are played", () => {
+  const game = afterTrick([4,2,2,1], [4,3,2,3], [39,12,5,10]);
+  Game.collect(game, names);
+  assert.equal(game.phase, "over");
+  assert.equal(game.earlyFinish, "win");
+  assert.equal(game.winningTeam, 0);
+  assert.deepEqual(game.scores, [43,9,7,7]);
+  assert.deepEqual(Game.view(game, 1).revealedHands, game.hands);
+});
+
+test("по домам can close the game with a winning pair", () => {
+  const game = afterTrick([4,3,2,2], [4,3,2,2], [39,0,5,0]);
+  Game.collect(game, names);
+  assert.equal(game.earlyFinish, "homes");
+  assert.equal(game.phase, "over");
+  assert.equal(game.winningTeam, 0);
+  assert.equal(Game.view(game, null).revealedHands.length, 4);
+});
+
+test("keeps hands hidden if a remaining contract can reverse the leading result", () => {
+  const game = afterTrick([4,3,2,0], [4,4,2,4], [39,40,4,16]);
+  Game.collect(game, names);
+  assert.equal(game.phase, "play");
+  assert.equal(game.winningTeam, null);
+  assert.deepEqual(game.scores, [39,40,4,16]);
+  assert.equal(Game.view(game, 0).revealedHands, undefined);
+  assert.equal(Game.view(game, null).revealedHands, undefined);
+});
+
+test("opponent contracts that need the same remaining tricks cannot jointly overturn a win", () => {
+  const game = afterTrick([4,2,2,2], [4,4,2,4], [39,39,3,3]);
+  Game.collect(game, names);
+  assert.equal(game.phase, "over");
+  assert.equal(game.winningTeam, 0);
+});
