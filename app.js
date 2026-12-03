@@ -421,8 +421,9 @@
     selectedDecision = decision;
     return false;
   }
-  function scheduleAutomaticChoice(table) {
-    if (!skipConfirmation || seat === null || table.turn !== seat || table.pause || waitingForState) return;
+  function scheduleAutomaticChoice() {
+    const table = state;
+    if (!skipConfirmation || seat === null || table?.turn !== seat || table.pause || waitingForState) return;
     const key = `${ranked?.version ?? revision}:${table.number}:${table.phase}:${seat}`;
     if (automaticTurn === key) return;
     const cardReady = table.phase === "play" && G.legal(table.hand, table.trick).includes(selectedCard);
@@ -457,7 +458,7 @@
       const value = valueOf(option);
       selectedDecision = phase === "bid" && selectedDecision?.value === value ? null : {phase, value};
       paint();
-      scheduleAutomaticChoice(table);
+      scheduleAutomaticChoice();
     };
     confirm.onclick = () => {
       const value = selectedDecision?.value;
@@ -2106,10 +2107,10 @@
     screen.querySelectorAll("[data-card]:enabled").forEach(b => b.onclick = () => {
       const value = b.dataset.card;
       selectCard(value === selectedCard ? null : value);
-      if (skipConfirmation) scheduleAutomaticChoice(g);
+      if (skipConfirmation) scheduleAutomaticChoice();
       else announceSelection(Boolean(selectedCard));
     });
-    scheduleAutomaticChoice(g);
+    scheduleAutomaticChoice();
   }
   const previous = readSession();
   const savedInvitation = A.enabled && validCode(invitation) ? savedRooms().find(entry => entry.room === invitation) : null;
