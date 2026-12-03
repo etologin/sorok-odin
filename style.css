@@ -654,6 +654,7 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .watching-room .audience-bar { flex-basis: 14rem; }
 .spectator-reaction {
   display: flex;
+  overflow: clip;
   min-height: 42px;
   min-width: 0;
   align-items: center;
@@ -689,27 +690,30 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   letter-spacing: .04em;
   white-space: nowrap;
 }
-.avatar-reaction {
+.seat-reaction {
+  --reaction-size: calc(3 * var(--seat-avatar-size));
   position: absolute;
-  top: -100%;
-  left: -100%;
-  width: 300%;
-  height: 300%;
+  z-index: -1;
+  inset: calc(100% + 5px) auto auto 50%;
+  width: var(--reaction-size);
+  aspect-ratio: 1;
+  transform: translateX(-50%);
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   overflow: clip;
-  overflow-clip-margin: 8px;
+  overflow-clip-margin: 4px;
   filter: drop-shadow(0 3px 6px #071a17a6);
   pointer-events: none;
 }
-.avatar-reaction:empty { display: none; }
-.avatar-reaction .reaction-emoji { font-size: calc(3 * var(--seat-avatar-size, 36px)); }
-.avatar-reaction .table-sticker, .avatar-reaction .sticker-art { width: 100%; height: 100%; object-fit: contain; }
-.avatar-reaction .sticker-card b { font-size: 32px; }
-.avatar-reaction .sticker-card small { font-size: 11px; }
-.game-screen .s1 .avatar-reaction { left: -60%; }
-.game-screen .s3 .avatar-reaction { left: -140%; }
+.seat-reaction:empty { display: none; }
+.seat-reaction .reaction-emoji { font-size: var(--reaction-size); }
+.seat-reaction .table-sticker, .seat-reaction .sticker-art { width: 100%; height: 100%; object-fit: contain; }
+.seat-reaction .sticker-card b { font-size: min(32px, calc(var(--reaction-size) * .4)); }
+.seat-reaction .sticker-card small { font-size: clamp(6px, calc(var(--reaction-size) * .13), 11px); }
+.s0 .seat-reaction { inset-block: auto calc(100% + 5px); }
+.s1 .seat-reaction { left: 0; transform: none; }
+.s3 .seat-reaction { left: auto; right: 0; transform: none; }
 .game-screen .middle { z-index: 2; }
 .table-audio { order: 7; min-width: 0; }
 .game-screen .table-audio .voice-controls { justify-content: center; }
@@ -733,10 +737,12 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .game-screen .felt {
   order: 3;
   min-height: 296px;
+  overflow: clip;
   border-radius: clamp(22px, 4cqw, 43px);
   background: radial-gradient(ellipse at 50% 43%, #346552, #194435 74%);
 }
 .game-screen .felt::before { inset: 6px; }
+.game-screen .felt::after { z-index: -2; }
 .game-screen .controls { order: 4; margin: 0; min-width: 0; }
 .game-screen .controls .choices:empty { display: none; }
 .game-screen #playCard { min-width: 106px; }
@@ -751,6 +757,8 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 
 .game-screen .seat {
   --seat-avatar-size: clamp(34px, 4.5cqw, 49px);
+  z-index: auto;
+  transform: none;
   width: max-content;
   max-width: min(32%, 190px);
   padding: 4px 6px;
@@ -765,10 +773,10 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   background: #234639;
   box-shadow: 0 0 18px #f4c87538;
 }
-.game-screen .s0, .game-screen .s2 { max-width: min(44%, 210px); transform: translateX(-50%); }
+.game-screen .s0, .game-screen .s2 { inset-inline: 0; margin-inline: auto; max-width: min(44%, 210px); }
 .game-screen .s0 { top: auto; bottom: 9px; }
 .game-screen .s2 { top: 9px; }
-.game-screen .s1, .game-screen .s3 { top: 50%; transform: translateY(-50%); }
+.game-screen .s1, .game-screen .s3 { inset-block: 0; margin-block: auto; height: max-content; }
 .game-screen .s1 { left: 8px; }
 .game-screen .s3 { left: auto; right: 8px; }
 .game-screen .seat-person { min-width: 0; gap: 6px; }
@@ -802,6 +810,7 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .game-screen .s1, .game-screen .s3 { padding-inline: 4px; }
   .game-screen .s1 { left: 5px; }
   .game-screen .s3 { right: 5px; }
+  .game-screen :is(.s1, .s3) .seat-reaction { --reaction-size: 74px; }
   .seat-tricks { white-space: normal; }
   .game-screen .trickcard.t1 { transform: translateX(-29px) rotate(-8deg); }
   .game-screen .trickcard.t3 { transform: translateX(29px) rotate(8deg); }
@@ -816,7 +825,8 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .game-hand .hand { --fan-depth: .65; --fan-scale: .88; padding-top: 11px; padding-bottom: 7px; }
   .game-screen .seat { padding-block: 3px; }
   .game-screen .s1, .game-screen .s3 { max-width: 30%; }
-  .game-screen .s2 { left: 54%; }
+  .game-screen :is(.s1, .s3) .seat-reaction { --reaction-size: clamp(38px, calc(24cqh - 100px), 62px); }
+  .game-screen .s2 { left: 8%; }
   .game-screen .card-backs { padding-block: 0; }
   .game-screen .card-back { height: 17px; }
   .game-screen .felt > .trump-badge { padding: 3px 5px; }
@@ -934,6 +944,9 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .game-hand .playing[aria-pressed="true"] { --lift: 13px; }
   .game-hand .corner { font-size: clamp(16px, 4.7cqh, 22px); }
   .game-screen .seat { --seat-avatar-size: 34px; padding: 3px 4px; max-width: 34%; }
+  .game-screen .seat-reaction { --reaction-size: clamp(42px, calc(31cqh - 59px), 102px); }
+  .game-screen :is(.s1, .s3) .seat-reaction { --reaction-size: clamp(32px, calc(26cqh - 55px), 102px); }
+  .game-screen .s1 .seat-reaction { left: min(75%, 82px); }
   .game-screen .seat .avatar { font-size: 20px; }
   .game-screen .seat-role small, .game-screen .seat-tricks { font-size: 9px; }
   .game-screen .s0 :is(.seat-context, .card-backs), .game-screen .s2 :is(.seat-context, .card-backs) {
@@ -1025,7 +1038,9 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .game-screen .revealed-felt .seat {
   position: relative;
   inset: auto;
+  margin: 0;
   width: auto;
+  height: auto;
   min-width: 0;
   max-width: none;
   transform: none;
@@ -1035,6 +1050,7 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   padding: 6px;
 }
 .game-screen .revealed-felt .seat :is(.seat-context, .seat-tricks) { position: static; transform: none; }
+.game-screen .revealed-felt .seat .seat-reaction { --reaction-size: 44px; position: static; z-index: auto; transform: none; }
 .revealed-cards { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
 .revealed-card {
   width: clamp(22px, 6.5cqw, 32px);

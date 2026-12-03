@@ -547,7 +547,7 @@
     const away = serverInfo ? Boolean(serverInfo.seatNames[i]) && !serverInfo.online[i]
       : !players[i] && (awayUntil[i] || 0) > Date.now();
     const badge = away ? '<span class="avatar-afk" role="img" aria-label="Игрок отошёл" title="Игрок отошёл">AFK</span>' : "";
-    return `<span class="seat-avatar">${art}<span class="avatar-reaction" data-avatar-reaction="${i}" aria-hidden="true"></span>${badge}</span>`;
+    return `<span class="seat-avatar">${art}${badge}</span>`;
   }
   async function makeAvatarPhoto(file) {
     if (file.size > 20 * 1024 * 1024) throw new Error("Выбери фото до 20 МБ.");
@@ -1505,12 +1505,12 @@
       const position = (entry.seat - (seat ?? hostSeat) + 4) % 4;
       return `<div class="speech speech-${position}">${esc(entry.text)}</div>`;
     }).join("");
-    for (const avatar of screen.querySelectorAll("[data-avatar-reaction]")) {
-      const entry = latestReaction.get(Number(avatar.dataset.avatarReaction));
+    for (const effect of screen.querySelectorAll("[data-seat-reaction]")) {
+      const entry = latestReaction.get(Number(effect.dataset.seatReaction));
       const signature = entry ? `${entry.time}:${entry.sticker || entry.text}` : "";
-      if (signature === (avatar.dataset.reaction || "")) continue;
-      avatar.dataset.reaction = signature;
-      avatar.innerHTML = entry ? reactionMarkup(entry) : "";
+      if (signature === (effect.dataset.reaction || "")) continue;
+      effect.dataset.reaction = signature;
+      effect.innerHTML = entry ? reactionMarkup(entry) : "";
     }
     const audience = $("spectatorReaction");
     if (audience) {
@@ -2054,6 +2054,7 @@
           ${g.dice ? (g.dice.rolls[i] ? diceRoll(g.dice.rolls[i]) : "") : `<small class="seat-tricks">Ставка ${g.bids[i] ?? "—"} · Взято ${g.tricks[i]}</small>`}
           ${revealed ? `<div class="revealed-cards" data-revealed-hand="${i}" role="group" aria-label="Карты игрока ${esc(displayName(i))}">
             ${revealed[i].map(value => card(value, "revealed-card")).join("")}</div>` : cardBacks(i, g.counts[i])}
+          <span class="seat-reaction" data-seat-reaction="${i}" aria-hidden="true"></span>
         </div>`;
       }).join("")}
       <div class="middle">${g.dice ? showDice(g.dice) : g.trick.map(p => card(p.card,`trickcard t${relative(p.seat)}`)).join("")}</div>
