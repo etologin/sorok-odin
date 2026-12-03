@@ -12,6 +12,8 @@
   const seatReconnectGrace = 50000;
   const diceFaces = ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
   const reactions = RoomReactions;
+  const reactionPicker = TableReactionPicker.create({escape:esc, face:reactionFace, send:sendReaction,
+    present:showModal, manageStickers:() => openStickers("personal")});
   const avatarIcons = {
     fox:["🦊","Лиса"], panda:["🐼","Панда"], owl:["🦉","Сова"], frog:["🐸","Лягушка"],
     tiger:["🐯","Тигр"], bear:["🐻","Медведь"], octopus:["🐙","Осьминог"], cat:["🐱","Кот"]
@@ -121,6 +123,7 @@
   function accountChanged() {
     paintAccount();
     paintTableProfile();
+    reactionPicker.refreshStickers();
     tournamentView?.refresh();
     if (network?.cloud) network.send({kind:"account"});
     if (mode === "guest") shareTicket();
@@ -242,6 +245,7 @@
     <li>Пара побеждает, когда у одного 41 очко или больше, а у напарника счёт выше нуля. При одновременной победе сравниваются суммы пар. Если равны, играется ещё одна раздача.</li></ol>`));
   function clean() {
     tournamentView?.close();
+    reactionPicker.reset();
     tournamentView = null;
     tournamentId = null;
     $("gameViewport").scrollTop = 0;
@@ -1399,7 +1403,7 @@
         if (Date.now() - member.lastChat < 650) return;
         const reaction = message.kind !== "chat";
         let text = message.text, sticker;
-        if (message.kind === "reaction" && !reactions.has(text)) return;
+        if (message.kind === "reaction" && !reactions.valid(text)) return;
         if (message.kind === "sticker") {
           if (!TableStickers.valid(message.id)) return;
           sticker = message.id;
@@ -1473,7 +1477,7 @@
   function reactionMarkup(entry) {
     return TableStickers.valid(entry.sticker)
       ? `<span class="table-sticker" role="img" aria-label="${esc(TableStickers.label(entry.sticker))}">${TableStickers.art(entry.sticker)}</span>`
-      : `<span class="reaction-emoji" data-emoji="${esc(entry.text)}" role="img" aria-label="${esc(reactions.get(entry.text) || entry.text)}">${reactionFace(entry.text)}</span>`;
+      : `<span class="reaction-emoji" data-emoji="${esc(entry.text)}" role="img" aria-label="${esc(reactions.defaults.get(entry.text) || entry.text)}">${reactionFace(entry.text)}</span>`;
   }
   function hasCompanyAtTable() {
     return Boolean(room) && seats.filter(i => players[i] || (awayUntil[i] || 0) > Date.now()).length > 1;
@@ -1532,8 +1536,7 @@
     return Date.now() - (last?.time ?? 0) > 650 && addChat(players[seat], seat, text, true, sticker);
   }
   function openStickers(pane = "common") {
-    const send = room && state ? id => sendReaction(TableStickers.label(id), id) : null;
-    TableStickers.open({present:showModal, signIn:() => openAccount(), send, escape:esc, pane});
+    TableStickers.open({present:showModal, signIn:() => openAccount(), changed:reactionPicker.refreshStickers, escape:esc, pane});
   }
   function openChat() {
     showModal(`<h2>Чат комнаты</h2><ul class="chat-feed" id="chatFeed" role="log"></ul>
@@ -2022,14 +2025,9 @@
     const pauseButton = seat !== null && "pause" in g && g.phase !== "over" && !g.pause && !waitingForState
       ? button("pauseGame", "Перекур", "quiet") : "";
     const watchingRoom = Boolean(room && seat === null);
-    const reactionButtons = [...reactions].map(([text, label]) =>
-      `<button type="button" data-reaction="${text}" aria-label="${label}" class="quiet">${reactionFace(text)}</button>`).join("");
     const audience = room ? `<div class="audience-bar" id="audienceBar"${watchingRoom || watchers.length ? "" : " hidden"}>
       <div id="spectatorReaction" class="spectator-reaction" role="status"></div></div>` : "";
-    const audienceControls = watchingRoom ? `<div class="audience-controls" role="group" aria-label="Быстрые эмоции зрителя">
-      ${reactionButtons}${button("stickers", "Стикеры", "quiet")}</div>` : "";
     const tools = `<div class="game-tools actions">${button("score","Счёт","quiet")}${roomButtons()}${pauseButton}
-      ${room && seat !== null ? button("stickers", "Стикеры", "quiet") : ""}
       ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div>`;
     const trump = g.dice ? "" : trumpBadge(g);
     screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}${g.dice ? " dice-stage" : ""}${watchingRoom ? " watching-room" : ""}">
@@ -2061,14 +2059,14 @@
       <div class="middle">${g.dice ? showDice(g.dice) : g.trick.map(p => card(p.card,`trickcard t${relative(p.seat)}`)).join("")}</div>
       <div id="speech" class="speech-layer" aria-hidden="true"></div></div>
       ${hand ? `<div class="game-hand">${hand}</div>` : ""}
-      ${audienceControls}
+      ${watchingRoom ? '<div class="audience-controls" id="reactionDock"></div>' : ""}
       ${room ? `<div class="table-audio">${voicePanel()}</div>` : ""}</div>
       <div class="game-sidebar">
         ${statusMarkup()}
         <div class="turn-area">
         <div class="controls${g.pause ? " paused" : ""}">${controls()}${confirmation}</div>
         ${g.dice && !watchingRoom ? tools : ""}</div>
-        ${seat !== null && hasCompanyAtTable() ? `<div class="reaction-dock" role="group" aria-label="Быстрые эмоции">${reactionButtons}</div>` : ""}
+        ${room && seat !== null ? '<div class="reaction-dock" id="reactionDock"></div>' : ""}
         ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;
     on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}<div class="score-history">${scoreHistory()}</div>
       ${mode === "guest" && room ? button("syncGame", "Обновить стол", "quiet") : ""}`));
@@ -2092,8 +2090,7 @@
     });
     wireRoomButtons();
     paintLiveRoom();
-    on("stickers", () => openStickers());
-    screen.querySelectorAll("[data-reaction]").forEach(control => control.onclick = () => sendReaction(control.dataset.reaction));
+    reactionPicker.mount($("reactionDock"), watchingRoom || hasCompanyAtTable());
     wireDecision(g);
     selectCard(selectedCard);
     const toggle = $("skipConfirmation");

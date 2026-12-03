@@ -587,21 +587,67 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   gap: 6px;
 }
 .game-stage, .game-sidebar, .turn-area { display: contents; }
-.reaction-dock {
-  order: 4;
+.reaction-dock { order: 4; min-width: 0; }
+.audience-controls { order: 5; min-width: 0; }
+.reaction-picker {
   display: grid;
-  grid-template-columns: repeat(6,minmax(0,1fr));
-  gap: 3px;
-  min-width: 0;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #102e26;
 }
-.reaction-dock .quiet { padding: 2px; min-height: 32px; font-size: 19px; line-height: 1; }
+.reaction-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.reaction-picker .quiet { min-height: 32px; padding: 4px 8px; font-size: 13px; }
+.reaction-tabs [aria-pressed="true"], .quick-emoji-grid [aria-pressed="true"] {
+  border-color: var(--gold);
+  background: #294a3e;
+  color: var(--gold);
+}
+.reaction-options:not([hidden]) { display: grid; gap: 4px; justify-items: start; }
+.reaction-options small { padding-inline: 4px; }
+.reaction-status { margin: 0; padding-inline: 4px; font-size: 12px; }
+.reaction-status:empty { display: none; }
+.quick-emoji-grid, .emoji-results, .table-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+  gap: 4px;
+  width: 100%;
+}
+.quick-emoji-grid { max-width: 310px; }
+.table-sticker-grid {
+  grid-template-columns: repeat(auto-fill, 42px);
+  max-height: 90px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.table-sticker-grid .quiet, .quiet.emoji-option { display: grid; place-items: center; padding: 2px; }
+.table-sticker-grid .quiet { width: 42px; height: 42px; }
+.table-sticker-grid .sticker-art { width: 32px; height: 32px; }
+.table-sticker-grid .sticker-card { gap: 0; padding: 0; }
+.table-sticker-grid .sticker-card b { font-size: 19px; }
+.table-sticker-grid .sticker-card small { font-size: 6px; padding: 0; }
+.quiet.emoji-option { min-height: 36px; font-size: 22px; line-height: 1; }
+.quiet.reaction-link { min-height: 32px; padding: 4px 8px; font-size: 13px; }
+.emoji-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }
+.emoji-filters > * {
+  flex: 1 1 132px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 5px 8px;
+  border: 1px solid #779386;
+  border-radius: 8px;
+  background: #102e26;
+  color: var(--ink);
+  font-size: 16px;
+}
+.emoji-results { max-height: clamp(96px, 33cqh, 320px); overflow: auto; overscroll-behavior: contain; padding: 3px; }
+.emoji-results :is([data-more-emojis], p) { grid-column: 1 / -1; }
+#emojiEditor [data-reset-emojis] { margin-top: 8px; }
 .audience-bar { display: grid; flex: 1 1 8rem; min-width: 0; gap: 4px; }
 .audience-bar[hidden] { display: none; }
 .watching-room .audience-bar { flex-basis: 14rem; }
-.audience-controls { order: 5; display: flex; flex-wrap: wrap; gap: 3px; }
-.audience-controls .quiet { min-height: 30px; padding: 2px 4px; font-size: 18px; line-height: 1; }
-.audience-controls [data-reaction] { min-width: 27px; }
-.audience-controls #stickers { padding-inline: 7px; font-size: 12px; }
 .spectator-reaction {
   display: flex;
   min-height: 42px;
@@ -851,6 +897,8 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
     height: calc(100cqh - 54px);
   }
   .game-screen.watching-room .felt { height: auto; }
+  .watching-room .quick-emoji-grid { grid-template-columns: repeat(auto-fill, minmax(28px, 1fr)); max-width: none; }
+  .watching-room .table-sticker-grid { max-height: 44px; }
   .game-screen .felt::after { width: 72px; height: 72px; font-size: 48px; }
   .game-screen .gamebar h2 { font-size: 19px; }
   .game-screen .gamebar small { margin-top: 1px; font-size: 11px; }

@@ -289,7 +289,7 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
       const cooldown = kind === "chat" ? "lastChat" : "lastReaction";
       if (now - (member[cooldown] ?? 0) >= 650) {
         const sticker = kind === "sticker" && typeof body.id === "string" && (uuid.test(body.id) || stickers.has(body.id)) ? body.id : null;
-        const text = kind === "chat" ? nameOf(body.text, 240) : kind === "reaction" && Reactions.has(body.text) ? body.text
+        const text = kind === "chat" ? nameOf(body.text, 240) : kind === "reaction" && Reactions.valid(body.text) ? body.text
           : sticker ? stickers.get(sticker) || "Стикер" : null;
         if (text) {
           member[cooldown] = now;

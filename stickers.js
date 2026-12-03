@@ -9,6 +9,7 @@ const TableStickers = (() => {
   ]);
   const valid = id => common.has(id) || A.enabled && A.isStickerId(id);
   const label = id => common.get(id)?.[1] ?? "Стикер";
+  const shared = [...common.keys()].map(id => ({id, name:label(id)}));
 
   function art(id, lazy = false) {
     if (common.has(id)) {
@@ -31,7 +32,7 @@ const TableStickers = (() => {
     } finally {URL.revokeObjectURL(url);}
   }
 
-  function open({present, signIn, send, escape, pane}) {
+  function open({present, signIn, changed, escape, pane}) {
     present(`<section id="stickerPicker"><h2>Стикеры</h2>
       <div class="actions sticker-tabs" role="group" aria-label="Наборы">
         <button id="commonStickers" class="quiet" type="button">Общий набор</button>
@@ -44,10 +45,7 @@ const TableStickers = (() => {
     let items, loading = false, busy = false, message = "";
 
     function tile(id, name, personal = false) {
-      const image = art(id, personal);
-      const preview = send ? `<button class="quiet sticker-preview" type="button" data-send-sticker="${id}" aria-label="Отправить ${escape(name)}">${image}</button>`
-        : `<span class="sticker-preview">${image}</span>`;
-      return `<li>${preview}${personal ? `<small title="${escape(name)}">${escape(name)}</small>
+      return `<li><span class="sticker-preview">${art(id, personal)}</span>${personal ? `<small title="${escape(name)}">${escape(name)}</small>
         <button type="button" class="quiet sticker-remove" data-remove-sticker="${id}" aria-label="Удалить ${escape(name)}" ${busy ? "disabled" : ""}>Удалить</button>` : ""}</li>`;
     }
     function paint() {
@@ -81,12 +79,6 @@ const TableStickers = (() => {
         });
       }
       content.insertAdjacentHTML("beforeend", `<p class="notice sticker-status" role="status">${escape(message)}</p>`);
-      content.querySelectorAll("[data-send-sticker]").forEach(button => {
-        button.onclick = () => {
-          if (send(button.dataset.sendSticker)) dialog.close();
-          else content.querySelector(".sticker-status").textContent = "Не удалось отправить. Попробуй ещё раз.";
-        };
-      });
     }
 
     async function load() {
@@ -106,6 +98,7 @@ const TableStickers = (() => {
         await validate(file);
         const item = await A.saveSticker(file);
         if (!items.some(sticker => sticker.id === item.id)) items = [item, ...items];
+        changed();
         message = "Стикер сохранён в аккаунте.";
       } catch (error) {message = error.message;}
       finally {busy = false; paint();}
@@ -118,6 +111,7 @@ const TableStickers = (() => {
       try {
         await A.removeSticker(id);
         items = items.filter(item => item.id !== id);
+        changed();
       } catch (error) {message = error.message;}
       finally {busy = false; paint();}
     }
@@ -132,5 +126,5 @@ const TableStickers = (() => {
     else paint();
   }
 
-  return {valid, label, art, open};
+  return {valid, label, art, shared, open};
 })();
