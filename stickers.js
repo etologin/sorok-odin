@@ -11,12 +11,13 @@ const TableStickers = (() => {
   const label = id => common.get(id)?.[1] ?? "Стикер";
   const shared = [...common.keys()].map(id => ({id, name:label(id)}));
 
-  function art(id, lazy = false) {
+  function art(id, {lazy = false, playback} = {}) {
     if (common.has(id)) {
       const [symbol, title, color] = common.get(id);
       return `<span class="sticker-art sticker-card ${color}"><b aria-hidden="true">${symbol}</b><small>${title}</small></span>`;
     }
-    const url = A.stickerUrl(id);
+    const source = A.stickerUrl(id);
+    const url = source && Number.isFinite(playback) ? `${source}?play=once#${playback}` : source;
     return url ? `<img class="sticker-art" src="${url}" crossorigin="anonymous" decoding="async" alt="" ${lazy ? 'loading="lazy"' : ""}>` : "";
   }
 
@@ -45,7 +46,7 @@ const TableStickers = (() => {
     let items, loading = false, busy = false, message = "";
 
     function tile(id, name, personal = false) {
-      return `<li><span class="sticker-preview">${art(id, personal)}</span>${personal ? `<small title="${escape(name)}">${escape(name)}</small>
+      return `<li><span class="sticker-preview">${art(id, {lazy:personal})}</span>${personal ? `<small title="${escape(name)}">${escape(name)}</small>
         <button type="button" class="quiet sticker-remove" data-remove-sticker="${id}" aria-label="Удалить ${escape(name)}" ${busy ? "disabled" : ""}>Удалить</button>` : ""}</li>`;
     }
     function paint() {

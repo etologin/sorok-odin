@@ -66,7 +66,7 @@ const TableReactionPicker = (() => {
         const own = personalStickers();
         panel.innerHTML = `<div class="table-sticker-grid">${[...stickers.shared, ...(own?.items ?? [])].map(({id, name}) =>
           `<button type="button" class="quiet" data-send-sticker="${escape(id)}" aria-label="Отправить ${escape(name)}"
-            title="${escape(name)}">${stickers.art(id, true)}</button>`).join("")}</div>
+            title="${escape(name)}">${stickers.art(id, {lazy:true})}</button>`).join("")}</div>
           ${A.enabled ? '<button type="button" class="quiet reaction-link" data-manage-stickers>Мой набор</button>' : ""}
           ${own?.loading ? '<small role="status">Загружаем личные стикеры…</small>' : ""}
           ${own?.failed ? '<small role="status">Личные стикеры не загрузились.</small><button type="button" class="quiet reaction-link" data-retry-stickers>Повторить</button>' : ""}`;

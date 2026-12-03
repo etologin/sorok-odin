@@ -371,6 +371,47 @@ test("custom scores survive the dice and a full table can play without accounts 
   } finally {database.close();}
 });
 
+test("four verified seats keep rating enabled when seated players are away at the start", async () => {
+  const {serveRoom} = await import("../accounts/rooms.mjs");
+  const database = roomDatabase();
+  const room = "445512", players = ["first", "second", "third", "fourth"];
+  const call = (kind, id, body = {}) => serveRoom(database, room, {kind, name:id, ...body}, id, {id});
+  try {
+    for (const id of players) database.db.prepare("INSERT INTO accounts (id,login,login_key,salt,password_hash) VALUES (?,?,?,?,?)")
+      .run(id, id, id, "", "");
+    await call("create", players[0]);
+    for (const id of players.slice(1)) await call("join", id);
+    await call("sleep", players[0]);
+    await call("sleep", players[3]);
+    const lobby = await call("sync", players[1]);
+    assert.deepEqual(lobby.online, [false,true,true,false]);
+    assert.deepEqual(lobby.accountSeats, [true,true,true,true]);
+    const started = await call("start", players[1]);
+    assert.equal(typeof started.rankedId, "string");
+    assert.equal(started.state, null);
+    assert.deepEqual(started.bots, []);
+    const {roster} = database.db.prepare("SELECT roster FROM ranked_matches WHERE id=?").get(started.rankedId);
+    assert.deepEqual(JSON.parse(roster).sort(), players.slice().sort());
+  } finally {database.close();}
+});
+
+test("a reported result credits the four accounts once without inventing played rounds", () => {
+  const database = roomDatabase();
+  const {db} = database;
+  try {
+    for (const id of ["a", "b", "c", "d"]) db.prepare("INSERT INTO accounts (id,login,login_key,salt,password_hash) VALUES (?,?,?,?,?)")
+      .run(id, id, id, "", "");
+    const report = db.prepare(`INSERT INTO rating_corrections (id,played_on,winner_a,winner_b,loser_a,loser_b)
+      VALUES (?, '2026-12-03', ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`);
+    assert.throws(() => report.run("bad", "a", "b", "a", "c"), /CHECK constraint/);
+    assert.equal(report.run("missing-match", "a", "b", "c", "d").changes, 1);
+    assert.equal(report.run("missing-match", "a", "b", "c", "d").changes, 0);
+    assert.deepEqual(db.prepare("SELECT rating,wins,losses FROM accounts ORDER BY id").all().map(Object.values),
+      [[1025,1,0],[1025,1,0],[975,0,1],[975,0,1]]);
+    assert.equal(db.prepare("SELECT count(*) AS rounds FROM player_match_stats").get().rounds, 0);
+  } finally {database.close();}
+});
+
 test("a game socket only reads its own match and keeps other hands private", async () => {
   const {GameStream} = await import("../accounts/worker.mjs");
   const Game = require("../game.js");

@@ -12,6 +12,7 @@
   const seatReconnectGrace = 50000;
   const diceFaces = ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
   const reactions = RoomReactions;
+  const reactionSlots = "[data-seat-reaction], [data-avatar-sticker], #spectatorReaction";
   const reactionPicker = TableReactionPicker.create({escape:esc, face:reactionFace, send:sendReaction,
     present:showModal, manageStickers:() => openStickers("personal")});
   const avatarIcons = {
@@ -38,6 +39,7 @@
   let publicTable, directoryTimer;
   let tournamentView, tournamentId;
   let serverInfo;
+  let resultsView, refreshingProfile = false, profileRefreshQueued = false;
   const managesTable = () => serverInfo ? serverInfo.manages : mode === "host";
   const playerName = () => A.profile?.name || nickname || A.profile?.login || "Игрок";
   const playerAvatar = () => A.profile?.avatar || profileAvatar;
@@ -52,14 +54,39 @@
     profileAvatar = isPhotoAvatar(savedAvatar) ? savedAvatar : avatarId(savedAvatar);
   } catch {}
   function showModal(content) {
+    resultsView = null;
     $("modalBody").innerHTML = content;
     if (!dialog.open) dialog.showModal();
   }
   on("closeModal", () => dialog.close());
+  const resultsControls = `<div class="actions">${button("refreshResults", "Обновить", "quiet")}</div>
+    <p id="resultsStatus" class="notice" role="status"></p>`;
+  function watchResults(scope, load, paint) {
+    const control = $("refreshResults"), status = $("resultsStatus");
+    let queued = false;
+    const visible = () => dialog.open && control.isConnected;
+    async function refresh() {
+      if (!visible()) return;
+      if (control.disabled) {queued = true; return;}
+      control.disabled = true;
+      status.textContent = "Обновляем…";
+      try {
+        const result = await load();
+        if (visible()) {paint(result); status.textContent = "";}
+      } catch (error) {if (visible()) status.textContent = error.message;}
+      finally {
+        control.disabled = false;
+        if (queued) {queued = false; refresh();}
+      }
+    }
+    control.onclick = refresh;
+    resultsView = {scope, refresh};
+    refresh();
+  }
   function openLeaders(tournament = false) {
-    showModal(`<h2>${tournament ? "Турнирный рейтинг" : "Рейтинг"}</h2><div id="leaderboard" role="status">Загружаем…</div>`);
+    showModal(`<h2>${tournament ? "Турнирный рейтинг" : "Рейтинг"}</h2>${resultsControls}<div id="leaderboard"></div>`);
     const content = $("leaderboard");
-    (tournament ? A.tournamentLeaders() : A.leaders()).then(players => {
+    watchResults(tournament ? "tournament" : "rating", tournament ? A.tournamentLeaders : A.leaders, players => {
       if (!players.length) {
         content.textContent = tournament ? "Здесь появятся игроки после первого турнира с распределением мест."
           : "Здесь появятся игроки после первой рейтинговой партии.";
@@ -68,25 +95,26 @@
       content.innerHTML = `<table class="scores leaderboard"><thead><tr><th>Место</th><th>Игрок</th><th>${tournament ? "Очки" : "Рейтинг"}</th><th>${tournament ? "Титулы" : "Победы"}</th></tr></thead>
         <tbody>${players.map((player, i) => `<tr${player.login === A.profile?.login ? ' class="my-rating"' : ""}><td>${i+1}</td>
         <td>${esc(player.name || player.login)}</td><td>${player.rating}</td><td>${player.wins}</td></tr>`).join("")}</tbody></table>`;
-    }).catch(error => {content.textContent = error.message;});
+    });
   }
   function openStatistics() {
-    showModal('<h2>Статистика игроков</h2><p class="muted stats-scope">Рейтинговые партии и турниры</p><div id="playerStats"><p role="status">Загружаем…</p></div>');
+    showModal(`<h2>Статистика игроков</h2><p class="muted stats-scope">Рейтинговые раздачи и турниры</p>${resultsControls}<div id="playerStats"></div>`);
     const panel = $("playerStats");
     const points = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:1});
     const percent = new Intl.NumberFormat("ru-RU", {style:"percent", maximumFractionDigits:0});
     const format = value => value === null ? "—" : points.format(value);
     const titles = {rat:"Крысиный король", sniper:"Слепой снайпер", curry:"Стэф Карри"};
-    A.statistics().then(({players, rules}) => {
-      if (!panel.isConnected || !dialog.open) return;
+    watchResults("statistics", A.statistics, ({players, rules}) => {
       if (!players.length) {
-        panel.textContent = "Статистика появится после первой сыгранной раздачи.";
+        panel.textContent = "Статистика появится после первой рейтинговой раздачи.";
         return;
       }
+      const selected = $("statsPlayer")?.value ?? A.profile?.login;
+      const expanded = panel.querySelector("details")?.open;
       panel.innerHTML = `<label class="stats-picker">Игрок
-        <select id="statsPlayer">${players.map((player, i) => `<option value="${i}">${esc(player.name)}</option>`).join("")}</select></label>
+        <select id="statsPlayer">${players.map(player => `<option value="${esc(player.login)}">${esc(player.name)}</option>`).join("")}</select></label>
         <div id="statsSummary" aria-live="polite"></div>
-        <details class="stats-rules"><summary>Как считаются звания</summary>
+        <details class="stats-rules"${expanded ? " open" : ""}><summary>Как считаются звания</summary>
           <p>Звания начисляются от ${rules.minimumRounds} сыгранных раздач.</p>
           <ul>
             <li><strong>${titles.rat}</strong> в среднем берёт минимум на ${format(rules.ratGap)} взятку больше своей ставки.</li>
@@ -95,11 +123,10 @@
           </ul>
         </details>`;
       const select = $("statsPlayer");
-      const mine = players.findIndex(player => player.login === A.profile?.login);
-      if (mine >= 0) select.value = String(mine);
+      if (players.some(player => player.login === selected)) select.value = selected;
       const item = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
       const paint = () => {
-        const player = players[Number(select.value)];
+        const player = players[select.selectedIndex];
         $("statsSummary").innerHTML = `${player.titles.length ? `<ul class="stats-titles" aria-label="Звания">${player.titles.map(title => `<li>${titles[title]}</li>`).join("")}</ul>` : ""}
           <dl class="stats-values">
             ${item("Средняя ставка", format(player.bid))}
@@ -112,12 +139,18 @@
       };
       select.onchange = paint;
       paint();
-    }).catch(error => {panel.textContent = error.message;});
+    });
+  }
+  function accountResults(profile) {
+    return `<div><dt>Рейтинг</dt><dd>${profile.rating}</dd></div><div><dt>Победы</dt><dd>${profile.wins}</dd></div>
+      <div><dt>Поражения</dt><dd>${profile.losses}</dd></div>${profile.place ? `<div><dt>Место</dt><dd>${profile.place}</dd></div>` : ""}`;
   }
   function paintAccount() {
     const control = $("account");
     control.hidden = !A.enabled;
     control.setAttribute("aria-label", A.profile ? "Аккаунт " + playerName() : "Аккаунт");
+    const overview = $("accountResults");
+    if (overview && A.profile) overview.innerHTML = accountResults(A.profile);
     paintRankLobby();
   }
   function accountChanged() {
@@ -138,16 +171,18 @@
     if (profile) {
       const playing = ranked && seat !== null && state?.phase !== "over";
       showModal(`<div class="account-player">${avatarMarkup(playerAvatar())}<div><h2>${esc(playerName())}</h2>
-        <small>Логин · ${esc(profile.login)}</small></div></div><dl class="account-stats">
-        <div><dt>Рейтинг</dt><dd>${profile.rating}</dd></div><div><dt>Победы</dt><dd>${profile.wins}</dd></div>
-        <div><dt>Поражения</dt><dd>${profile.losses}</dd></div>${profile.place ? `<div><dt>Место</dt><dd>${profile.place}</dd></div>` : ""}</dl>
+        <small>Логин · ${esc(profile.login)}</small></div></div><dl id="accountResults" class="account-stats">${accountResults(profile)}</dl>
         <div class="actions">${button("profileSettings", "Изменить имя и аватарку", "secondary")}
           ${button("profileLeaders", "Рейтинг игроков", "secondary")}
+          ${button("profileStatistics", "Статистика игроков", "secondary")}
           ${button("profileStickers", "Мой набор стикеров", "secondary")}
+          ${button("refreshProfileStats", "Обновить", "quiet")}
           ${playing ? "" : button("signOut", "Выйти из аккаунта", "quiet")}</div><p class="notice" id="accountError" role="status">${esc(notice)}</p>`);
       on("profileSettings", openProfileSettings);
       on("profileLeaders", () => openLeaders());
+      on("profileStatistics", openStatistics);
       on("profileStickers", () => openStickers("personal"));
+      on("refreshProfileStats", refreshAccountOverview);
       on("signOut", async () => {
         const status = $("accountError");
         $("signOut").disabled = true;
@@ -221,19 +256,37 @@
       }
     };
   }
-  on("account", () => {
-    openAccount();
+  async function refreshAccountOverview() {
+    if (!A.signedIn) return;
+    if (refreshingProfile) {profileRefreshQueued = true; return;}
+    refreshingProfile = true;
     const opened = $("modalBody").firstElementChild;
     const profile = A.profile;
-    if (A.signedIn) A.refresh().then(() => {
-      if (profile?.login !== A.profile?.login) accountChanged();
+    const status = $("accountError"), control = $("refreshProfileStats");
+    const visible = () => status?.isConnected && dialog.open && $("modalBody").firstElementChild === opened;
+    if (control) control.disabled = true;
+    if (visible()) status.textContent = "Обновляем…";
+    try {
+      await A.refresh();
+      const loginChanged = profile?.login !== A.profile?.login;
+      const appearanceChanged = profile?.name !== A.profile?.name || profile?.avatar !== A.profile?.avatar;
+      if (loginChanged) accountChanged();
       else {
         paintAccount();
-        if (profile?.name !== A.profile?.name || profile?.avatar !== A.profile?.avatar) paintTableProfile();
+        if (appearanceChanged) paintTableProfile();
       }
-      if (dialog.open && $("modalBody").firstElementChild === opened) openAccount();
-    }).catch(() => {});
-  });
+      if (visible()) {
+        if (loginChanged || appearanceChanged) openAccount();
+        else status.textContent = "";
+      }
+    } catch (error) {if (visible()) status.textContent = error.message;}
+    finally {
+      if (control) control.disabled = false;
+      refreshingProfile = false;
+      if (profileRefreshQueued) {profileRefreshQueued = false; refreshAccountOverview();}
+    }
+  }
+  on("account", () => {openAccount(); refreshAccountOverview();});
   on("rules", () => showModal(`<h2>Правила игры</h2><ol>
     <li>Четверо играют парами. Напарник сидит напротив. У каждого свой счёт.</li>
     <li>Каждый получает 13 карт. Старшинство от двойки до туза. Сосед слева от раздающего смотрит всю руку, выбирает козырь, первым делает ставку и первым ходит. Очередь идёт по часовой стрелке.</li>
@@ -542,12 +595,13 @@
     const key = avatarId(id);
     return `<span class="avatar avatar-${key}" aria-hidden="true">${avatarIcons[key][0]}</span>`;
   }
-  function avatarForSeat(i) {
+  function avatarForSeat(i, showSticker = false) {
     const art = avatarMarkup(ranked || players[i] || !isBot(i, state) && seatNames[i] ? seatAvatars[i] : botAvatars[i]);
     const away = serverInfo ? Boolean(serverInfo.seatNames[i]) && !serverInfo.online[i]
       : !players[i] && (awayUntil[i] || 0) > Date.now();
     const badge = away ? '<span class="avatar-afk" role="img" aria-label="Игрок отошёл" title="Игрок отошёл">AFK</span>' : "";
-    return `<span class="seat-avatar">${art}${badge}</span>`;
+    const effect = showSticker ? `<span class="avatar-sticker" id="avatarSticker${i}" data-avatar-sticker="${i}" aria-hidden="true"></span>` : "";
+    return `<span class="seat-avatar">${art}${effect}${badge}</span>`;
   }
   async function makeAvatarPhoto(file) {
     if (file.size > 20 * 1024 * 1024) throw new Error("Выбери фото до 20 МБ.");
@@ -1066,7 +1120,7 @@
     const panel = $("rankLobby");
     if (!panel) return;
     const checked = checkedAccounts();
-    const full = serverInfo ? serverInfo.online.every(Boolean) : players.every(Boolean);
+    const full = players.every(Boolean);
     const useRating = serverInfo?.rated !== false;
     const ready = seats.every(i => checked[i]);
     const missing = seats.filter(i => players[i] && !checked[i]).map(i => players[i]);
@@ -1172,6 +1226,7 @@
   function applyRanked(match, result) {
     if (ranked !== match || match.version > result.version) return;
     const changed = match.version !== result.version || match.error || !state;
+    const previousRounds = state?.history?.length ?? 0;
     const now = performance.now(), game = result.state;
     if (match.version !== result.version || !state) match.lastChange = now;
     const idle = now - match.lastChange;
@@ -1196,9 +1251,13 @@
     match.version = result.version;
     state = result.state;
     paintRanked();
-    if (state.phase === "over") {
+    const ratingScope = mode === "tournament" ? "tournament" : "rating";
+    const completedRound = (state.history?.length ?? 0) > previousRounds;
+    const finished = state.phase === "over";
+    if ((resultsView?.scope === "statistics" && completedRound) || (resultsView?.scope === ratingScope && finished)) resultsView.refresh();
+    if (finished) {
       clearInterval(match.timer);
-      if (A.signedIn) A.refresh().then(paintAccount).catch(() => {});
+      if (result.seat !== null) refreshAccountOverview();
     }
   }
   function rankError(match, error) {
@@ -1476,8 +1535,18 @@
   }
   function reactionMarkup(entry) {
     return TableStickers.valid(entry.sticker)
-      ? `<span class="table-sticker" role="img" aria-label="${esc(TableStickers.label(entry.sticker))}">${TableStickers.art(entry.sticker)}</span>`
+      ? `<span class="table-sticker" role="img" aria-label="${esc(TableStickers.label(entry.sticker))}">${TableStickers.art(entry.sticker, {playback:entry.time})}</span>`
       : `<span class="reaction-emoji" data-emoji="${esc(entry.text)}" role="img" aria-label="${esc(reactions.defaults.get(entry.text) || entry.text)}">${reactionFace(entry.text)}</span>`;
+  }
+  function paintReaction(slot, markup) {
+    slot.innerHTML = markup;
+    const reaction = slot.querySelector(".reaction-emoji, .table-sticker");
+    const effect = reaction?.getAnimations?.()[0]?.effect;
+    if (!effect) return;
+    const frames = effect.getKeyframes(), timing = effect.getTiming();
+    // A script-owned animation keeps its playhead when the table redraw moves the node.
+    reaction.style.animation = "none";
+    reaction.animate(frames, {...timing, fill:"none"});
   }
   function hasCompanyAtTable() {
     return Boolean(room) && seats.filter(i => players[i] || (awayUntil[i] || 0) > Date.now()).length > 1;
@@ -1505,12 +1574,14 @@
       const position = (entry.seat - (seat ?? hostSeat) + 4) % 4;
       return `<div class="speech speech-${position}">${esc(entry.text)}</div>`;
     }).join("");
-    for (const effect of screen.querySelectorAll("[data-seat-reaction]")) {
-      const entry = latestReaction.get(Number(effect.dataset.seatReaction));
+    for (const effect of screen.querySelectorAll("[data-seat-reaction], [data-avatar-sticker]")) {
+      const avatarSticker = effect.dataset.avatarSticker;
+      const latest = latestReaction.get(Number(avatarSticker ?? effect.dataset.seatReaction));
+      const entry = Boolean(latest?.sticker) === (avatarSticker !== undefined) ? latest : null;
       const signature = entry ? `${entry.time}:${entry.sticker || entry.text}` : "";
       if (signature === (effect.dataset.reaction || "")) continue;
       effect.dataset.reaction = signature;
-      effect.innerHTML = entry ? reactionMarkup(entry) : "";
+      paintReaction(effect, entry ? reactionMarkup(entry) : "");
     }
     const audience = $("spectatorReaction");
     if (audience) {
@@ -1519,8 +1590,8 @@
       const signature = entry ? JSON.stringify([entry.time, entry.name, entry.sticker || entry.text]) : "";
       if (signature !== (audience.dataset.reaction || "")) {
         audience.dataset.reaction = signature;
-        audience.innerHTML = entry ? `<span class="spectator-sender"><small>Зритель</small><strong>${esc(entry.name)}</strong></span>
-          ${reactionMarkup(entry)}` : "";
+        paintReaction(audience, entry ? `<span class="spectator-sender"><small>Зритель</small><strong>${esc(entry.name)}</strong></span>
+          ${reactionMarkup(entry)}` : "");
       }
     }
     const visible = [...latest.values(), ...latestReaction.values()];
@@ -2007,6 +2078,8 @@
   }
   function render() {
     const g = state, relative = i => (i - (seat ?? hostSeat) + 4) % 4;
+    const previousReactions = new Map([...screen.querySelectorAll(reactionSlots)]
+      .filter(slot => slot.firstElementChild).map(slot => [slot.id, slot]));
     if (selectionRound !== g.number) {
       selectedCard = selectedDecision = null;
       selectionRound = g.number;
@@ -2031,7 +2104,7 @@
       ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div>`;
     const trump = g.dice ? "" : trumpBadge(g);
     screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}${g.dice ? " dice-stage" : ""}${watchingRoom ? " watching-room" : ""}">
-      <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Стол" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>
+      <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Партия без рейтинга" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>
         ${audience}${g.dice && !watchingRoom ? "" : tools}</div>
       <div class="game-stage">
       <div class="felt${revealed ? " revealed-felt" : ""}">${revealed
@@ -2042,7 +2115,7 @@
           : (relative(i) === 2 ? "Напарник" : "Соперник") + (bot ? " · бот" : "");
         const acting = i === g.turn && playingPhase(g);
         return `<div class="seat s${relative(i)}${acting ? " active" : ""}"${acting ? ' aria-current="true"' : ""}>
-          <div class="seat-person">${avatarForSeat(i)}<div class="seat-info">
+          <div class="seat-person">${avatarForSeat(i, true)}<div class="seat-info">
             <div class="seat-name"><strong title="${esc(displayName(i))}">${esc(i === seat ? "Ты" : displayName(i))}</strong>
               <span class="seat-score${g.scores[i] >= 30 ? " score-high" : ""}" title="Очки" aria-label="${g.scores[i]} очков">${g.scores[i]}</span></div>
             <div class="seat-role"><small>${role}</small>
@@ -2054,7 +2127,7 @@
           ${g.dice ? (g.dice.rolls[i] ? diceRoll(g.dice.rolls[i]) : "") : `<small class="seat-tricks">Ставка ${g.bids[i] ?? "—"} · Взято ${g.tricks[i]}</small>`}
           ${revealed ? `<div class="revealed-cards" data-revealed-hand="${i}" role="group" aria-label="Карты игрока ${esc(displayName(i))}">
             ${revealed[i].map(value => card(value, "revealed-card")).join("")}</div>` : cardBacks(i, g.counts[i])}
-          <span class="seat-reaction" data-seat-reaction="${i}" aria-hidden="true"></span>
+          <span class="seat-reaction" id="seatEmoji${i}" data-seat-reaction="${i}" aria-hidden="true"></span>
         </div>`;
       }).join("")}
       <div class="middle">${g.dice ? showDice(g.dice) : g.trick.map(p => card(p.card,`trickcard t${relative(p.seat)}`)).join("")}</div>
@@ -2069,6 +2142,10 @@
         ${g.dice && !watchingRoom ? tools : ""}</div>
         ${room && seat !== null ? '<div class="reaction-dock" id="reactionDock"></div>' : ""}
         ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;
+    if (previousReactions.size) for (const slot of screen.querySelectorAll(reactionSlots)) {
+      const previous = previousReactions.get(slot.id);
+      if (previous) slot.replaceWith(previous);
+    }
     on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}<div class="score-history">${scoreHistory()}</div>
       ${mode === "guest" && room ? button("syncGame", "Обновить стол", "quiet") : ""}`));
     on("syncGame", () => {dialog.close(); network.send({kind:"sync"});});

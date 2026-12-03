@@ -100,7 +100,7 @@ function view(state, key, now) {
     players:state.seats.map(id => state.members[id]?.name ?? null),
     seatNames:state.seats.map(id => state.members[id]?.name ?? null), avatars:state.seats.map(id => state.members[id]?.avatar ?? null),
     online:seats.map(i => awakeSeat(state, i, now)), free:seats.filter(i => state.seats[i] === null), bots,
-    accountSeats:state.seats.map((id, i) => awakeSeat(state, i, now) && Boolean(state.members[id]?.account)),
+    accountSeats:state.seats.map(id => Boolean(state.members[id]?.account)),
     watchers:[...watchers.values()], voice, botsEnabled:state.bots, reseating:state.reseating,
     seatSwap:state.swap, cardPreview:state.preview, rankedId:state.match, rated:state.rated !== false,
     startScores:state.startScores ?? [0,0,0,0],
@@ -210,9 +210,9 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
       state.rated = body.rated;
       state.startScores = body.scores;
     } else if (kind === "start" && !game && !state.match && manager && player >= 0) {
-      const online = seats.filter(i => awakeSeat(state, i, now));
-      if (online.length !== 4 && !state.bots) return error(409, "Для старта нужны четыре игрока или включённые боты.");
-      const useRating = online.length === 4 && state.rated !== false;
+      const full = occupancy(state) === seats.length;
+      if (!full && !state.bots) return error(409, "Для старта нужны четыре игрока или включённые боты.");
+      const useRating = full && state.rated !== false;
       if (useRating) {
         const ids = state.seats.map(id => state.members[id].account);
         if (!ids.every(Boolean) || new Set(ids).size !== 4) return error(409, "Для рейтинга нужны четыре разных аккаунта.");

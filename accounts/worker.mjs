@@ -293,7 +293,7 @@ async function endpoint(request, env, path, changed, streamRoom) {
   const stickerRoute = path.match(/^\/stickers(?:\/([0-9a-f-]+)(\/image)?)?$/);
   if (stickerRoute && (!stickerRoute[1] || idPattern.test(stickerRoute[1]))) {
     const [, id, image] = stickerRoute;
-    if (image && method === "GET") return stickerImage(db, id);
+    if (image && method === "GET") return stickerImage(db, id, new URL(request.url).searchParams.get("play") === "once");
     if (image) throw new ApiError(404, "Стикер не найден.");
     const account = await authorize(request, db);
     if (method === "POST") await rateLimit(env.ROOM_LIMIT, "sticker:" + account.id);

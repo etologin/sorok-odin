@@ -1,3 +1,5 @@
+import {playStickerOnce} from "./sticker-playback.mjs";
+
 const maxBytes = 10000000;
 const packBytes = 30000000;
 const chunkBytes = 1250000;
@@ -124,14 +126,25 @@ export async function stickerLibrary(request, db, owner, id) {
   return error(404, "Стикер не найден.");
 }
 
-export async function stickerImage(db, id) {
+export async function stickerImage(db, id, once = false) {
   const sticker = await db.prepare("SELECT mime, bytes, image FROM account_stickers WHERE id = ?").bind(id).first();
   if (!sticker) return error(404, "Стикер не найден.");
   const headers = {"Content-Type":sticker.mime, "Content-Length":String(sticker.bytes),
     "Cache-Control":"public, max-age=300", "X-Content-Type-Options":"nosniff"};
-  if (sticker.image) return new Response(Uint8Array.fromBase64(sticker.image), {headers});
+  const response = bytes => new Response(once ? playStickerOnce(bytes, sticker.mime) : bytes, {headers});
+  if (sticker.image) return response(Uint8Array.fromBase64(sticker.image));
   const {results} = await db.prepare("SELECT data FROM sticker_chunks WHERE sticker_id = ? ORDER BY part").bind(id).all();
   if (!results.length) return error(404, "Стикер не найден.");
+  if (once && sticker.mime !== "image/jpeg") {
+    const bytes = new Uint8Array(sticker.bytes);
+    let offset = 0;
+    for (const {data} of results) {
+      const chunk = Uint8Array.fromBase64(data);
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return response(bytes);
+  }
   let part = 0;
   const image = new ReadableStream({pull(controller) {
     controller.enqueue(Uint8Array.fromBase64(results[part++].data));

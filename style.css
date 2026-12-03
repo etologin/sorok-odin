@@ -675,11 +675,30 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .spectator-reaction .sticker-card b { font-size: 15px; }
 .spectator-reaction .sticker-card small { font-size: 6px; }
 .seat-avatar { position: relative; display: inline-flex; flex: 0 0 auto; }
+.avatar-sticker {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 225%;
+  aspect-ratio: 1;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  transform: translate(-50%, -50%);
+  overflow: clip;
+  overflow-clip-margin: 6px;
+  filter: drop-shadow(0 3px 6px #071a17a6);
+  pointer-events: none;
+}
+.avatar-sticker:empty { display: none; }
+.avatar-sticker .table-sticker, .avatar-sticker .sticker-art { width: 100%; height: 100%; object-fit: contain; }
+.avatar-sticker .sticker-card b { font-size: 24px; }
+.avatar-sticker .sticker-card small { font-size: 8px; }
 .avatar-afk {
   position: absolute;
   left: 50%;
   bottom: -3px;
-  z-index: 1;
+  z-index: 2;
   transform: translateX(-50%);
   padding: 2px 4px;
   border: 1px solid #ffe1a4;
@@ -708,9 +727,6 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 }
 .seat-reaction:empty { display: none; }
 .seat-reaction .reaction-emoji { font-size: var(--reaction-size); }
-.seat-reaction .table-sticker, .seat-reaction .sticker-art { width: 100%; height: 100%; object-fit: contain; }
-.seat-reaction .sticker-card b { font-size: min(32px, calc(var(--reaction-size) * .4)); }
-.seat-reaction .sticker-card small { font-size: clamp(6px, calc(var(--reaction-size) * .13), 11px); }
 .s0 .seat-reaction { inset-block: auto calc(100% + 5px); }
 .s1 .seat-reaction { left: 0; transform: none; }
 .s3 .seat-reaction { left: auto; right: 0; transform: none; }
