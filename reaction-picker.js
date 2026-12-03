@@ -93,7 +93,13 @@ const TableReactionPicker = (() => {
         return;
       }
       if (!editor.isConnected || !dialog.open) return;
-      editor.innerHTML = `<h2>Быстрые эмоджи</h2><p class="muted">Выбери эмоджи в своём наборе, затем замену.</p>
+      editor.innerHTML = `<h2>Быстрые эмоджи</h2>
+        <div class="actions emoji-editor-actions">
+          <button type="button" class="primary" data-save-emojis disabled>Сохранить</button>
+          <button type="button" class="quiet" data-cancel-emojis>Отмена</button>
+          <p class="notice" role="status" data-emoji-save-status></p>
+        </div>
+        <p class="muted">Выбери эмоджи в наборе, затем замену.</p>
         <div class="quick-emoji-grid" data-emoji-slots></div>
         <div class="emoji-filters"><input type="search" aria-label="Поиск эмоджи" placeholder="Поиск эмоджи">
           <select aria-label="Категория эмоджи">${Object.entries(categories).map(([id, title]) =>
@@ -102,13 +108,16 @@ const TableReactionPicker = (() => {
         <button type="button" class="quiet reaction-link" data-reset-emojis>Вернуть стандартные</button>`;
       const slots = editor.querySelector("[data-emoji-slots]"), results = editor.querySelector("[data-emoji-results]");
       const search = editor.querySelector("input"), category = editor.querySelector("select");
+      const saveButton = editor.querySelector("[data-save-emojis]"), saveStatus = editor.querySelector("[data-emoji-save-status]");
       const searchable = value => value.toLowerCase().replaceAll("ё", "е");
       const all = Object.values(groups).flat();
-      let selected = 0, matches, visible;
+      let draft = quick, selected = 0, matches, visible;
 
       function paintSlots() {
-        slots.innerHTML = quick.map(([text, label], index) => emojiButton(text, `Заменить ${label}`,
+        slots.innerHTML = draft.map(([text, label], index) => emojiButton(text, `Заменить ${label}`,
           `data-emoji-slot="${index}" aria-pressed="${selected === index}"`)).join("");
+        saveButton.disabled = draft.every(([text], index) => text === quick[index][0]);
+        saveStatus.textContent = "";
       }
       function showNext() {
         results.querySelector("[data-more-emojis]")?.remove();
@@ -128,11 +137,17 @@ const TableReactionPicker = (() => {
         showNext();
         results.scrollTop = 0;
       }
-      function save(next) {
-        quick = next;
-        try {localStorage.setItem(storageKey, JSON.stringify(next));} catch {}
-        paintSlots();
-        if (tab === "emoji" && root.isConnected) paint();
+      function save() {
+        try {localStorage.setItem(storageKey, JSON.stringify(draft));}
+        catch {
+          saveStatus.textContent = "Не удалось сохранить набор на устройстве. Попробуй ещё раз.";
+          return;
+        }
+        quick = draft;
+        paint();
+        status.textContent = "Набор сохранён.";
+        dialog.close();
+        root.querySelector("[data-edit-emojis]")?.focus({preventScroll:true});
       }
       editor.onclick = event => {
         const control = event.target.closest("button");
@@ -142,12 +157,15 @@ const TableReactionPicker = (() => {
           for (const slot of slots.children) slot.setAttribute("aria-pressed", String(slot === control));
         } else if (control.hasAttribute("data-emoji-choice")) {
           const [text, label] = matches[Number(control.dataset.emojiChoice)];
-          const next = [...quick], previous = next.findIndex(([emoji]) => emoji === text);
+          const next = [...draft], previous = draft.findIndex(([emoji]) => emoji === text);
           if (previous !== -1) next[previous] = next[selected];
           next[selected] = [text, label];
-          save(next);
+          draft = next;
+          paintSlots();
         } else if (control.hasAttribute("data-more-emojis")) showNext();
-        else if (control.hasAttribute("data-reset-emojis")) save(defaults);
+        else if (control.hasAttribute("data-reset-emojis")) {draft = defaults; paintSlots();}
+        else if (control === saveButton) save();
+        else if (control.hasAttribute("data-cancel-emojis")) dialog.close();
       };
       search.oninput = filter;
       category.onchange = () => {search.value = ""; filter();};

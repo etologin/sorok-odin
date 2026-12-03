@@ -644,6 +644,10 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 }
 .emoji-results { max-height: clamp(96px, 33cqh, 320px); overflow: auto; overscroll-behavior: contain; padding: 3px; }
 .emoji-results :is([data-more-emojis], p) { grid-column: 1 / -1; }
+.emoji-editor-actions { position: sticky; top: 0; z-index: 1; padding: 4px 0 8px; background: #18382e; }
+.emoji-editor-actions .primary { margin-top: 0; }
+.emoji-editor-actions .notice { flex-basis: 100%; }
+.emoji-editor-actions .notice:empty, dialog:has(.emoji-editor-actions) > #closeModal { display: none; }
 #emojiEditor [data-reset-emojis] { margin-top: 8px; }
 .audience-bar { display: grid; flex: 1 1 8rem; min-width: 0; gap: 4px; }
 .audience-bar[hidden] { display: none; }
