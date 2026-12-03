@@ -178,7 +178,9 @@ const TableReactionPicker = (() => {
       if (!control) return;
       const {reactionTab, reaction, sendSticker} = control.dataset;
       if (reactionTab) {
-        if (tab !== reactionTab) {tab = reactionTab; status.textContent = ""; paint();}
+        tab = tab === reactionTab ? "" : reactionTab;
+        status.textContent = "";
+        paint();
       } else if (reaction || sendSticker) {
         status.textContent = send(reaction ?? stickers.label(sendSticker), sendSticker) ? "" : "Не удалось отправить реакцию.";
       } else if (control.hasAttribute("data-edit-emojis")) editEmojis();
