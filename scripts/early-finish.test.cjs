@@ -11,6 +11,13 @@ function afterTrick(tricks, bids, scores = [0,0,0,0]) {
 }
 const names = ["A","B","C","D"];
 
+test("cuts count overtaking the current opponent by rank or trump, including a later overcut", () => {
+  const trick = (first, cards) => cards.map((card, i) => ({seat:(first + i) % 4, card}));
+  const tricks = [trick(0, ["c9","c10","c7","c11"]), trick(2, ["h12","h13","s2","s5"]), trick(1, ["c12","h14","c9","c13"])];
+  assert.deepEqual(Game.cutStats(tricks, "s"), {cuts:[2,2,0,1], cutChances:[2,2,2,1]});
+  assert.deepEqual(tricks.map(plays => Game.winner(plays, "s")), [3,1,0]);
+});
+
 test("по домам scores a completed set of contracts once and reveals every remaining hand", () => {
   const game = afterTrick([3,3,3,2], [3,3,3,2]);
   assert.equal(Game.view(game, null).revealedHands, undefined);
@@ -23,6 +30,7 @@ test("по домам scores a completed set of contracts once and reveals every
   assert.deepEqual(view.counts, [2,2,2,2]);
   Game.collect(game, names);
   assert.equal(game.history.length, 1);
+  assert.deepEqual(game.history[0].cuts, Game.cutStats(game.played, game.trump).cuts);
   const next = Game.deal(game);
   assert.equal(Game.view(next, null).revealedHands, undefined);
   assert.deepEqual(next.scores, [3,3,3,2]);

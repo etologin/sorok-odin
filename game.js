@@ -64,11 +64,26 @@ const FortyOne = (() => {
     const following = hand.filter(c => suit(c) === suit(trick[0].card));
     return following.length ? following : hand;
   }
+  function beats(card, leading, trump) {
+    const a = suit(card), b = suit(leading);
+    return (a === b && rank(card) > rank(leading)) || (a === trump && b !== trump);
+  }
   function winner(trick, trump) {
-    return trick.reduce((best, play) => {
-      const a = suit(play.card), b = suit(best.card);
-      return (a === b && rank(play.card) > rank(best.card)) || (a === trump && b !== trump) ? play : best;
-    }).seat;
+    return trick.reduce((best, play) => beats(play.card, best.card, trump) ? play : best).seat;
+  }
+  function cutStats(tricks, trump) {
+    const cuts = [0,0,0,0], cutChances = [0,0,0,0];
+    for (const [first, ...replies] of tricks) {
+      let leading = first;
+      for (const play of replies) {
+        const againstRival = play.seat % 2 !== leading.seat % 2;
+        if (againstRival) cutChances[play.seat]++;
+        if (!beats(play.card, leading.card, trump)) continue;
+        if (againstRival) cuts[play.seat]++;
+        leading = play;
+      }
+    }
+    return {cuts, cutChances};
   }
   function act(g, seat, action) {
     if (g.pause || !action || seat !== g.turn || action.type !== g.phase) return false;
@@ -116,7 +131,8 @@ const FortyOne = (() => {
     g.delta = delta;
     g.scores = scores;
     g.history ??= [];
-    g.history.push({number:g.number, names, bids:[...g.bids], tricks:[...g.tricks], delta:[...g.delta], scores:[...g.scores]});
+    g.history.push({number:g.number, names, bids:[...g.bids], tricks:[...g.tricks], delta:[...g.delta], scores:[...g.scores],
+      ...cutStats(g.played, g.trump)});
     g.winningTeam = team;
     g.phase = g.winningTeam === null ? "result" : "over";
   }
@@ -150,6 +166,6 @@ const FortyOne = (() => {
       counts: hands.map(h => h.length), ...(revealed ? {revealedHands:hands.map(hand => [...hand])} : {})};
   }
   return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, shuffle, deal, startDice, diceLeaders, diceResultDelay,
-    finishDice, legal, winner, act, collect, matchWinner, view};
+    finishDice, legal, winner, act, collect, matchWinner, cutStats, view};
 })();
 if (typeof module !== "undefined") module.exports = FortyOne;

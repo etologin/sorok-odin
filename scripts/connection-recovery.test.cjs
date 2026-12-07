@@ -549,3 +549,40 @@ test("statistics use minimum samples, a player's own trump comparison, and a uni
   rows.push(stats("Ничья",92,65,20,[5,20,15,72]));
   assert.equal((await read()).players.some(player => player.titles.includes("curry")),false);
 });
+
+test("cut statistics use the highest exact rate and require enough recorded rounds", async () => {
+  const {playerStatistics} = await import("../accounts/statistics.mjs");
+  const data = (login, cuts, cut_chances, cut_rounds) => ({login, cuts, cut_chances, cut_rounds, rounds:20});
+  const results = [data("leader", 20, 50, 10), data("more cuts", 22, 70, 10), data("one deal", 8, 8, 1)];
+  const read = () => playerStatistics({prepare:() => ({all:() => ({results})})});
+  const {players} = await read();
+  assert.equal(players[0].cutRate, .4);
+  assert.deepEqual(players.map(player => player.titles), [["cuts"],[],[]]);
+  results.push(data("tie", 8, 20, 8));
+  assert.equal((await read()).players.some(player => player.titles.includes("cuts")), false);
+});
+
+test("a saved round or recovered match contributes its cut counts exactly once", async () => {
+  const {playerStatistics} = await import("../accounts/statistics.mjs");
+  const database = roomDatabase();
+  const {db} = database, roster = ["first", "second", "third", "fourth"];
+  try {
+    const addAccount = db.prepare("INSERT INTO accounts (id,login,login_key,salt,password_hash) VALUES (?,?,?,?,?)");
+    roster.forEach(login => addAccount.run(login,login,login,"",""));
+    const game = {number:1, dealer:0, history:[]};
+    const addMatch = db.prepare("INSERT INTO ranked_matches (id,room,host_seat,roster,names,game) VALUES ('test-cuts','112233',0,?,?,?)");
+    const save = () => db.prepare("UPDATE ranked_matches SET game=? WHERE id='test-cuts'").run(JSON.stringify(game));
+    const insert = () => addMatch.run(JSON.stringify(roster), JSON.stringify(roster), JSON.stringify(game));
+    insert();
+    game.history.push({number:1,bids:[3,3,4,2],tricks:[3,2,5,3],cuts:[1,2,4,0],cutChances:[8,8,10,9]});
+    save();
+    save();
+    db.exec("DELETE FROM ranked_matches WHERE id='test-cuts'");
+    insert();
+    assert.equal(db.prepare("SELECT count(*) AS n FROM ranked_round_cuts").get().n,1);
+    const result = await playerStatistics({prepare:sql => ({all:() => ({results:db.prepare(sql).all()})})});
+    const player = result.players.find(item => item.login === "third");
+    assert.equal(player.cutRounds, 1);
+    assert.equal(player.cutRate, .4);
+  } finally {database.close();}
+});

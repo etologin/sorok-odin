@@ -103,7 +103,8 @@
     const points = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:1});
     const percent = new Intl.NumberFormat("ru-RU", {style:"percent", maximumFractionDigits:0});
     const format = value => value === null ? "—" : points.format(value);
-    const titles = {rat:"Крысиный король", sniper:"Слепой снайпер", curry:"Стэф Карри"};
+    const titles = {rat:"Крысиный король", sniper:"Слепой снайпер", curry:"Стэф Карри", cuts:"Мозгоёб"};
+    const cutPercent = new Intl.NumberFormat("ru-RU", {style:"percent", maximumFractionDigits:1});
     watchResults("statistics", A.statistics, ({players, rules}) => {
       if (!players.length) {
         panel.textContent = "Статистика появится после первой рейтинговой раздачи.";
@@ -120,6 +121,7 @@
             <li><strong>${titles.rat}</strong> в среднем берёт минимум на ${format(rules.ratGap)} взятку больше своей ставки.</li>
             <li><strong>${titles.sniper}</strong> при чужом козыре ставит в среднем минимум на ${format(rules.sniperGap)} выше, чем при своём. Нужно хотя бы по ${rules.minimumTrumpRounds} раздачи со своим и чужим козырем.</li>
             <li><strong>${titles.curry}</strong> держит самую высокую среднюю ставку среди игроков с достаточным числом раздач. При равенстве звание ждёт единоличного лидера.</li>
+            <li><strong>${titles.cuts}</strong> держит самый высокий процент срезов среди игроков, у которых есть хотя бы ${rules.minimumRounds} раздач с сохранёнными ходами. Срез — это ход, которым ты перебил ведущую карту соперника старшей картой той же масти или козырем. Процент считается от всех твоих ходов, когда во взятке вёл соперник. При равенстве звание ждёт единоличного лидера.</li>
           </ul>
         </details>`;
       const select = $("statsPlayer");
@@ -133,6 +135,7 @@
             ${item("Средние взятки", format(player.tricks))}
             ${item("Выполнение ставки", percent.format(player.metBid))}
             ${item("Раздачи", points.format(player.rounds))}
+            ${item("Срезы", Number.isFinite(player.cutRate) ? `${cutPercent.format(player.cutRate)} · ${points.format(player.cuts)} из ${points.format(player.cutChances)}` : "—")}
             ${item(`Ставка при своём козыре · ${player.ownRounds}`, format(player.ownBid))}
             ${item(`Ставка при чужом козыре · ${player.otherRounds}`, format(player.otherBid))}
           </dl>`;
