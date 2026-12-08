@@ -1571,6 +1571,21 @@
     reaction.style.animation = "none";
     reaction.animate(frames, {...timing, fill:"none"});
   }
+  function fitAvatarEmojis() {
+    for (const emoji of screen.querySelectorAll(".avatar-reaction > .reaction-emoji")) {
+      const slot = emoji.parentElement, avatar = slot.parentElement;
+      // Layout coordinates stay on the same axis when the viewport is manually rotated.
+      let center = avatar.offsetWidth / 2;
+      for (let box = avatar; box && box !== viewport; box = box.offsetParent) {
+        center += box.offsetLeft + (box.offsetParent?.clientLeft || 0);
+      }
+      // At their peak the pop and wiggle reach 1.7 times the glyph box including rotation.
+      const half = Math.min(viewport.clientWidth / 2, .85 * Math.max(emoji.offsetWidth, emoji.offsetHeight) + 4);
+      const bounded = Math.max(half, Math.min(center, viewport.clientWidth - half));
+      slot.style.setProperty("--emoji-inset", `${bounded - center}px`);
+    }
+  }
+  new ResizeObserver(fitAvatarEmojis).observe($("gameLayout"));
   function hasCompanyAtTable() {
     return Boolean(room) && seats.filter(i => players[i] || (awayUntil[i] || 0) > Date.now()).length > 1;
   }
@@ -1603,6 +1618,7 @@
       effect.dataset.reaction = signature;
       paintReaction(effect, entry ? reactionMarkup(entry) : "");
     }
+    fitAvatarEmojis();
     const audience = $("spectatorReaction");
     if (audience) {
       $("audienceBar").hidden = seat !== null && watchers.length === 0 && !spectatorReaction;
@@ -2041,7 +2057,7 @@
   function trumpBadge(table) {
     const s = table.trump;
     const player = s ? table.trumpBy || displayName((table.dealer + 1) % 4) : "";
-    return `<div class="trump trump-badge${s ? " chosen" : ""}${s === "h" || s === "d" ? " red" : ""}">
+    return `<div class="trump trump-badge${s ? ` chosen suit-${esc(s)}` : ""}">
       ${s ? `<span class="trump-symbol" aria-hidden="true">${G.symbols[s]}</span>` : ""}
       <div class="trump-copy"><span>Козырь</span><strong>${s ? G.suitNames[s] : "Выбирают"}</strong>
       ${player ? `<small title="${esc(player)}">${esc(player)}</small>` : ""}</div></div>`;

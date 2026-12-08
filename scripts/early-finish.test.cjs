@@ -18,10 +18,19 @@ test("cuts count overtaking the current opponent by rank or trump, including a l
   assert.deepEqual(tricks.map(plays => Game.winner(plays, "s")), [3,1,0]);
 });
 
-test("the first reply and later high cuts have separate sounds, including a cut over a partner", () => {
+test("the first ruff of a suit on its opening lead plays the stab at any seat", () => {
   const trick = (cards, first = 0) => cards.map((card, i) => ({seat:(first + i) % 4, card}));
-  const earlier = [trick(["h7", "h8", "h9", "h10"])];
+  const earlier = [trick(["h7", "h8", "h9", "c10"])];
+  assert.equal(Game.cutSound(trick(["s7"]), earlier, "s"), null);
   assert.equal(Game.cutSound(trick(["c7", "s7"]), earlier, "s"), "first");
+  assert.equal(Game.cutSound(trick(["c7", "c8", "s7"], 3), earlier, "s"), "first");
+  assert.equal(Game.cutSound(trick(["c12", "c9", "d10", "s12"]), earlier, "s"), "first");
+  assert.equal(Game.cutSound(trick(["c7", "c8"]), earlier, "s"), null);
+  assert.equal(Game.cutSound(trick(["s7", "s8"]), earlier, "s"), null);
+  assert.equal(Game.cutSound(trick(["c7", "s7", "s8"]), earlier, "s"), null);
+  assert.equal(Game.cutSound(trick(["c7", "s12", "s13"]), earlier, "s"), "high");
+  assert.equal(Game.cutSound(trick(["c12", "c13"]), earlier, "s"), "high");
+  assert.equal(Game.cutSound(trick(["h5", "s7"]), earlier, "s"), null);
   assert.equal(Game.cutSound(trick(["h5", "h6"]), earlier, "s"), null);
   assert.equal(Game.cutSound(trick(["h12", "d3", "h13"]), earlier, "s"), "high");
   assert.equal(Game.cutSound(trick(["h13", "s12"]), earlier, "s"), "high");

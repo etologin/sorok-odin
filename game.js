@@ -92,7 +92,8 @@ const FortyOne = (() => {
     const leading = trick.find(move => move.seat === leaderSeat).card;
     if (!beats(play.card, leading, trump)) return null;
     const ledSuit = suit(trick[0].card);
-    if (trick.length === 2 && !previousTricks.some(earlier => suit(earlier[0].card) === ledSuit)) return "first";
+    const ruffed = suit(play.card) === trump && suit(leading) !== trump;
+    if (ruffed && !previousTricks.some(earlier => suit(earlier[0].card) === ledSuit)) return "first";
     return rank(play.card) >= 12 && rank(leading) >= 12 ? "high" : null;
   }
   function act(g, seat, action) {
