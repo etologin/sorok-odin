@@ -2,10 +2,12 @@
 const GameSound = (() => {
   const button = document.getElementById("sound");
   const cardCues = Array.from({length:10}, (_, i) => `card-move-${i + 1}`);
+  const cutCues = ["cutCombo", "cutSword", "cutKatana"];
   const cues = {
     diceA:"dice-roll-1.wav", diceB:"dice-roll-2.wav",
     limit:"bass-boost-drop.mp3", loss:"epic-fail-funny.mp3",
     winA:"counter-terrorists-win.mp3", winB:"terrorist-wins.mp3",
+    cutFirst:"katana-3-stab.mp3", cutCombo:"fruit-ninja-combo.mp3", cutSword:"espada-som.mp3", cutKatana:"katana-schwing.mp3",
     ...Object.fromEntries(cardCues.map(key => [key, `${key}.wav`]))
   };
   const buffers = new Map(), voices = new Set();
@@ -94,6 +96,18 @@ const GameSound = (() => {
     lastCardCue = choices[Math.floor(Math.random() * choices.length)];
     return playCue(lastCardCue, start, .50);
   }
+  function playMoveCue(game, start) {
+    const completed = game.played ?? [];
+    const onTable = game.trick?.length > 0;
+    const trick = onTable ? game.trick : completed.at(-1) ?? [];
+    const cue = FortyOne.cutSound(trick, onTable ? completed : completed.slice(0, -1), game.trump);
+    if (cue === "first") return playCue("cutFirst", start, .42) || playCardCue(start);
+    if (cue === "high") {
+      const ready = cutCues.filter(key => buffers.has(key));
+      if (ready.length) return playCue(ready[Math.floor(Math.random() * ready.length)], start, .42);
+    }
+    return playCardCue(start);
+  }
   function update(game, seat, myTurn) {
     const remaining = game.counts.reduce((sum, count) => sum + count, 0);
     const diceRound = game.dice?.round;
@@ -106,7 +120,7 @@ const GameSound = (() => {
     if (muted || forced || audio?.state !== "running" || document.hidden) return outcome;
     const now = audio.currentTime + .01;
     const played = last?.deal === game.number && last.remaining > remaining;
-    const cardDuration = played ? playCardCue(now) : 0;
+    const cardDuration = played ? playMoveCue(game, now) : 0;
     const rolled = last && diceRolls > (last.diceRound === diceRound ? last.diceRolls : 0);
     let diceDuration = 0;
     if (rolled) {

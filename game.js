@@ -85,6 +85,16 @@ const FortyOne = (() => {
     }
     return {cuts, cutChances};
   }
+  function cutSound(trick, previousTricks, trump) {
+    if (trick.length < 2) return null;
+    const play = trick.at(-1);
+    const leaderSeat = winner(trick.slice(0, -1), trump);
+    const leading = trick.find(move => move.seat === leaderSeat).card;
+    if (!beats(play.card, leading, trump)) return null;
+    const ledSuit = suit(trick[0].card);
+    if (trick.length === 2 && !previousTricks.some(earlier => suit(earlier[0].card) === ledSuit)) return "first";
+    return rank(play.card) >= 12 && rank(leading) >= 12 ? "high" : null;
+  }
   function act(g, seat, action) {
     if (g.pause || !action || seat !== g.turn || action.type !== g.phase) return false;
     const pick = action.value;
@@ -131,7 +141,7 @@ const FortyOne = (() => {
     g.delta = delta;
     g.scores = scores;
     g.history ??= [];
-    g.history.push({number:g.number, names, bids:[...g.bids], tricks:[...g.tricks], delta:[...g.delta], scores:[...g.scores],
+    g.history.push({number:g.number, names, bids:[...g.bids], tricks:[...g.tricks], delta:[...g.delta], scores:[...g.scores], completedAt:Date.now(),
       ...cutStats(g.played, g.trump)});
     g.winningTeam = team;
     g.phase = g.winningTeam === null ? "result" : "over";
@@ -166,6 +176,6 @@ const FortyOne = (() => {
       counts: hands.map(h => h.length), ...(revealed ? {revealedHands:hands.map(hand => [...hand])} : {})};
   }
   return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, shuffle, deal, startDice, diceLeaders, diceResultDelay,
-    finishDice, legal, winner, act, collect, matchWinner, cutStats, view};
+    finishDice, legal, winner, act, collect, matchWinner, cutStats, cutSound, view};
 })();
 if (typeof module !== "undefined") module.exports = FortyOne;

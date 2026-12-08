@@ -18,6 +18,16 @@ test("cuts count overtaking the current opponent by rank or trump, including a l
   assert.deepEqual(tricks.map(plays => Game.winner(plays, "s")), [3,1,0]);
 });
 
+test("the first reply and later high cuts have separate sounds, including a cut over a partner", () => {
+  const trick = (cards, first = 0) => cards.map((card, i) => ({seat:(first + i) % 4, card}));
+  const earlier = [trick(["h7", "h8", "h9", "h10"])];
+  assert.equal(Game.cutSound(trick(["c7", "s7"]), earlier, "s"), "first");
+  assert.equal(Game.cutSound(trick(["h5", "h6"]), earlier, "s"), null);
+  assert.equal(Game.cutSound(trick(["h12", "d3", "h13"]), earlier, "s"), "high");
+  assert.equal(Game.cutSound(trick(["h13", "s12"]), earlier, "s"), "high");
+  assert.equal(Game.cutSound(trick(["h13", "d14"]), earlier, "s"), null);
+});
+
 test("по домам scores a completed set of contracts once and reveals every remaining hand", () => {
   const game = afterTrick([3,3,3,2], [3,3,3,2]);
   assert.equal(Game.view(game, null).revealedHands, undefined);

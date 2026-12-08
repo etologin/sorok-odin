@@ -550,16 +550,44 @@ test("statistics use minimum samples, a player's own trump comparison, and a uni
   assert.equal((await read()).players.some(player => player.titles.includes("curry")),false);
 });
 
-test("cut statistics use the highest exact rate and require enough recorded rounds", async () => {
+test("percentage titles use exact rates and require twenty ranked games", async () => {
   const {playerStatistics} = await import("../accounts/statistics.mjs");
-  const data = (login, cuts, cut_chances, cut_rounds) => ({login, cuts, cut_chances, cut_rounds, rounds:20});
-  const results = [data("leader", 20, 50, 10), data("more cuts", 22, 70, 10), data("one deal", 8, 8, 1)];
+  const data = (login, cuts, cut_chances, games, wins, met_bid) => ({login, cuts, cut_chances, games, wins,
+    losses:games-wins, rounds:30, met_bid});
+  const results = [data("leader", 20, 50, 20, 12, 20), data("more cuts", 22, 70, 24, 11, 22), data("under threshold", 8, 8, 19, 19, 30)];
   const read = () => playerStatistics({prepare:() => ({all:() => ({results})})});
   const {players} = await read();
   assert.equal(players[0].cutRate, .4);
-  assert.deepEqual(players.map(player => player.titles), [["cuts"],[],[]]);
-  results.push(data("tie", 8, 20, 8));
+  assert.deepEqual(players.map(player => player.titles), [["cuts","champion"],["loser","jeweler"],[]]);
+  results.push(data("tie", 8, 20, 20, 10, 19));
   assert.equal((await read()).players.some(player => player.titles.includes("cuts")), false);
+});
+
+test("large bid titles count completed contracts and use the first completion across matches", async () => {
+  const {playerStatistics} = await import("../accounts/statistics.mjs");
+  const database = roomDatabase();
+  const {db} = database, roster = ["first", "second", "third", "fourth"];
+  const round = (number, winningSeat, bid, completedAt) => ({number, completedAt,
+    bids:roster.map((_,i) => i === winningSeat ? bid : 2), tricks:roster.map((_,i) => i === winningSeat ? bid : 0)});
+  try {
+    const addAccount = db.prepare("INSERT INTO accounts (id,login,login_key,salt,password_hash) VALUES (?,?,?,?,?)");
+    roster.forEach(login => addAccount.run(login,login,login,"",""));
+    const addMatch = db.prepare("INSERT INTO ranked_matches (id,room,host_seat,roster,names,game) VALUES (?,?,0,?,?,?)");
+    const insert = (id, room, history) => addMatch.run(id,room,JSON.stringify(roster),JSON.stringify(roster),
+      JSON.stringify({number:history.length,dealer:0,history}));
+    insert("newer", "112233", [round(1,0,11,300),round(2,0,7,310),round(3,0,7,320)]);
+    const earlier = [round(1,1,11,100),round(2,2,12,110),round(3,3,13,120)];
+    earlier[2].bids[0] = 7;
+    insert("earlier", "tournament-id", earlier);
+    db.exec("DELETE FROM ranked_matches WHERE id='earlier'");
+    insert("earlier", "tournament-id", earlier);
+    const result = await playerStatistics({prepare:sql => ({all:() => ({results:db.prepare(sql).all()})})});
+    const get = login => result.players.find(player => player.login === login);
+    assert.deepEqual(get("first").titles,["gambler"]);
+    assert.equal(get("first").highBids,3);
+    assert.equal(get("first").rankedRounds,3);
+    assert.deepEqual(roster.slice(1).map(name => get(name).titles), [["first11"],["first12"],["first13"]]);
+  } finally {database.close();}
 });
 
 test("a saved round or recovered match contributes its cut counts exactly once", async () => {

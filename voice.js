@@ -1,11 +1,45 @@
 "use strict";
 const RoomVoice = (() => {
-  function create(transport, changed) {
+  function create(transport, changed, speakingChanged = () => {}) {
     const calls = new Map(), offers = new Map();
     let context, outgoing, microphone, source, retry;
     let roster = [], ownSeat = null, forcedSeat = null, waiting = false;
     let wantsMic = false, micRequest = 0, error = "";
     let listening = false, playbackBlocked = false, reportQueued = false;
+    let micMeter, meterTimer, speakers = new Set();
+
+    function makeMeter(input) {
+      try {
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 512;
+        input.connect(analyser);
+        return {input, analyser, samples:new Float32Array(analyser.fftSize), until:0};
+      } catch {return null;}
+    }
+    function dropMeter(meter) {
+      if (meter) meter.input.disconnect(meter.analyser);
+    }
+    function setSpeakers(next) {
+      if (next.size === speakers.size && [...next].every(id => speakers.has(id))) return;
+      speakers = next;
+      speakingChanged();
+    }
+    function measureSpeakers() {
+      const now = performance.now(), next = new Set();
+      if (context?.state !== "running" || document.hidden) {setSpeakers(next); return;}
+      function sample(id, meter, ready) {
+        if (!meter || !id) return;
+        if (!ready) {meter.until = 0; return;}
+        meter.analyser.getFloatTimeDomainData(meter.samples);
+        let energy = 0;
+        for (const value of meter.samples) energy += value * value;
+        if (energy / meter.samples.length > .014 ** 2) meter.until = now + 240;
+        if (meter.until > now) next.add(id);
+      }
+      sample(transport.id(), micMeter, microphone?.getAudioTracks().some(track => track.enabled && !track.muted && track.readyState === "live"));
+      for (const [id, link] of calls) sample(id, link.meter, link.audio && !link.audio.muted && trackReady(link));
+      setSpeakers(next);
+    }
 
     function trackReady(link) {
       return link.ice !== "disconnected" && link.stream?.getAudioTracks().some(track =>
@@ -60,6 +94,7 @@ const RoomVoice = (() => {
       calls.delete(id);
       clearTimeout(link.deadline);
       link.events?.abort();
+      dropMeter(link.meter);
       if (link.audio) {
         link.audio.pause();
         link.audio.srcObject = null;
@@ -95,7 +130,9 @@ const RoomVoice = (() => {
       call.on("stream", stream => {
         if (!context || calls.get(id) !== link || !stream?.getAudioTracks().length || link.stream === stream) return;
         link.events?.abort();
+        dropMeter(link.meter);
         link.stream = stream;
+        try {link.meter = makeMeter(context.createMediaStreamSource(stream));} catch {link.meter = null;}
         link.events = new AbortController();
         for (const track of stream.getAudioTracks()) for (const event of ["mute", "unmute", "ended"]) {
           track.addEventListener(event, checkStream, {signal:link.events.signal});
@@ -183,12 +220,14 @@ const RoomVoice = (() => {
       micRequest++;
       source?.disconnect();
       source = null;
+      micMeter = null;
       microphone?.getTracks().forEach(track => track.stop());
       microphone = null;
     }
     function stop() {
       error = "";
       clearTimeout(retry);
+      clearInterval(meterTimer);
       releaseMic();
       const old = context;
       context = null;
@@ -196,6 +235,7 @@ const RoomVoice = (() => {
       for (const id of calls.keys()) removeCall(id);
       outgoing?.stream.getTracks().forEach(track => track.stop());
       outgoing = null;
+      setSpeakers(new Set());
       reportListening();
       old?.close().catch(() => {});
     }
@@ -207,6 +247,7 @@ const RoomVoice = (() => {
           const Context = window.AudioContext || window.webkitAudioContext;
           context = new Context();
           outgoing = context.createMediaStreamDestination();
+          meterTimer = setInterval(measureSpeakers, 80);
           resumeAudio();
           reconcile();
         } catch {
@@ -242,6 +283,7 @@ const RoomVoice = (() => {
         refreshMute();
         source = context.createMediaStreamSource(stream);
         source.connect(outgoing);
+        micMeter = makeMeter(source);
       } catch {
         if (request !== micRequest) return;
         releaseMic();
@@ -258,6 +300,7 @@ const RoomVoice = (() => {
     }
     return {
       toggle, toggleMicrophone, resumeAudio, update, receive, stop,
+      speaking(id) {return speakers.has(id);},
       get active() {return Boolean(context);},
       get microphoneOn() {return wantsMic;},
       get microphoneReady() {return Boolean(microphone?.getAudioTracks().some(track => track.readyState === "live"));},

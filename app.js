@@ -4,6 +4,7 @@
   const G = FortyOne, screen = document.querySelector("#screen"), dialog = document.querySelector("#modal");
   const A = RoomAccounts;
   const $ = id => document.getElementById(id);
+  const viewport = $("gameViewport");
   const esc = str => String(str).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const button = (id, label, cls = "primary") => `<button class="${cls}" id="${id}">${label}</button>`;
   const on = (id, fn) => { if ($(id)) $(id).onclick = fn; };
@@ -12,7 +13,7 @@
   const seatReconnectGrace = 50000;
   const diceFaces = ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
   const reactions = RoomReactions;
-  const reactionSlots = "[data-seat-reaction], [data-avatar-sticker], #spectatorReaction";
+  const reactionSlots = "[data-avatar-reaction], #spectatorReaction";
   const reactionPicker = TableReactionPicker.create({escape:esc, face:reactionFace, send:sendReaction,
     present:showModal, manageStickers:() => openStickers("personal")});
   const avatarIcons = {
@@ -46,7 +47,7 @@
   const voice = RoomVoice.create({
     id: () => network?.id,
     call: (id, stream) => network?.call(id, stream)
-  }, voiceChanged);
+  }, voiceChanged, paintSpeaking);
   try {
     nickname = localStorage.getItem("41-name") || "";
     skipConfirmation = localStorage.getItem("41-skip-confirmation") === "1";
@@ -101,27 +102,41 @@
     showModal(`<h2>Статистика игроков</h2><p class="muted stats-scope">Рейтинговые раздачи и турниры</p>${resultsControls}<div id="playerStats"></div>`);
     const panel = $("playerStats");
     const points = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:1});
-    const percent = new Intl.NumberFormat("ru-RU", {style:"percent", maximumFractionDigits:0});
     const format = value => value === null ? "—" : points.format(value);
-    const titles = {rat:"Крысиный король", sniper:"Слепой снайпер", curry:"Стэф Карри", cuts:"Мозгоёб"};
+    const titles = {rat:"Крысиный король", sniper:"Слепой снайпер", curry:"Стэф Карри", cuts:"Мозгоёб",
+      champion:"Чемпион", loser:"Лузер", gambler:"Везунчик-лудоман", veteran:"Ветеран", jeweler:"Сашенька ювелир",
+      first11:"Сын маминой подруги", first12:"Рандом клатч", first13:"Бог рандома"};
     const cutPercent = new Intl.NumberFormat("ru-RU", {style:"percent", maximumFractionDigits:1});
+    const rate = value => Number.isFinite(value) ? cutPercent.format(value) : "—";
     watchResults("statistics", A.statistics, ({players, rules}) => {
       if (!players.length) {
         panel.textContent = "Статистика появится после первой рейтинговой раздачи.";
         return;
       }
       const selected = $("statsPlayer")?.value ?? A.profile?.login;
-      const expanded = panel.querySelector("details")?.open;
+      const expanded = panel.querySelector(".stats-rules")?.open;
+      const awardsOpen = panel.querySelector(".stats-awards")?.open;
+      const awards = Object.entries(titles).flatMap(([id, title]) => players.filter(player => player.titles.includes(id))
+        .map(player => `<tr><th scope="row">${title}</th><td>${esc(player.name)}</td></tr>`)).join("");
       panel.innerHTML = `<label class="stats-picker">Игрок
         <select id="statsPlayer">${players.map(player => `<option value="${esc(player.login)}">${esc(player.name)}</option>`).join("")}</select></label>
         <div id="statsSummary" aria-live="polite"></div>
+        <details class="stats-awards"${awardsOpen ? " open" : ""}><summary>Таблица званий</summary>
+          ${awards ? `<table class="scores"><thead><tr><th>Звание</th><th>Игрок</th></tr></thead><tbody>${awards}</tbody></table>` : '<p>Званий пока нет.</p>'}
+        </details>
         <details class="stats-rules"${expanded ? " open" : ""}><summary>Как считаются звания</summary>
-          <p>Звания начисляются от ${rules.minimumRounds} сыгранных раздач.</p>
+          <p>Для званий по процентам нужно от ${rules.percentGames ?? 20} завершённых рейтинговых игр. При равенстве сравнительное звание ждёт единоличного лидера.</p>
+          <p>Звания за средние ставки и взятки считаются от ${rules.minimumRounds} раздач.</p>
           <ul>
             <li><strong>${titles.rat}</strong> в среднем берёт минимум на ${format(rules.ratGap)} взятку больше своей ставки.</li>
             <li><strong>${titles.sniper}</strong> при чужом козыре ставит в среднем минимум на ${format(rules.sniperGap)} выше, чем при своём. Нужно хотя бы по ${rules.minimumTrumpRounds} раздачи со своим и чужим козырем.</li>
             <li><strong>${titles.curry}</strong> держит самую высокую среднюю ставку среди игроков с достаточным числом раздач. При равенстве звание ждёт единоличного лидера.</li>
-            <li><strong>${titles.cuts}</strong> держит самый высокий процент срезов среди игроков, у которых есть хотя бы ${rules.minimumRounds} раздач с сохранёнными ходами. Срез — это ход, которым ты перебил ведущую карту соперника старшей картой той же масти или козырем. Процент считается от всех твоих ходов, когда во взятке вёл соперник. При равенстве звание ждёт единоличного лидера.</li>
+            <li><strong>${titles.cuts}</strong> держит самый высокий процент срезов. Срез — это ход, которым ты перебил ведущую карту соперника старшей картой той же масти или козырем. Процент считается от всех твоих ходов, когда во взятке вёл соперник.</li>
+            <li><strong>${titles.champion}</strong> и <strong>${titles.loser}</strong> получают лидеры по проценту побед и поражений соответственно.</li>
+            <li><strong>${titles.gambler}</strong> выполнил больше всех ставок от 7 взяток.</li>
+            <li><strong>${titles.veteran}</strong> сыграл больше всех раздач в рейтинговых играх.</li>
+            <li><strong>${titles.jeweler}</strong> выполнил самый высокий процент своих ставок.</li>
+            <li><strong>${titles.first11}</strong>, <strong>${titles.first12}</strong> и <strong>${titles.first13}</strong> получают первые игроки, взявшие свои ставки в 11, 12 и 13 взяток соответственно.</li>
           </ul>
         </details>`;
       const select = $("statsPlayer");
@@ -133,9 +148,14 @@
           <dl class="stats-values">
             ${item("Средняя ставка", format(player.bid))}
             ${item("Средние взятки", format(player.tricks))}
-            ${item("Выполнение ставки", percent.format(player.metBid))}
+            ${item("Выполнение ставки", rate(player.metBid))}
             ${item("Раздачи", points.format(player.rounds))}
             ${item("Срезы", Number.isFinite(player.cutRate) ? `${cutPercent.format(player.cutRate)} · ${points.format(player.cuts)} из ${points.format(player.cutChances)}` : "—")}
+            ${item("Рейтинговые игры", points.format(player.games ?? 0))}
+            ${item("Победы", rate(player.winRate))}
+            ${item("Поражения", rate(player.lossRate))}
+            ${item("Выполненные ставки 7+", points.format(player.highBids ?? 0))}
+            ${item("Рейтинговые раздачи", points.format(player.rankedRounds ?? 0))}
             ${item(`Ставка при своём козыре · ${player.ownRounds}`, format(player.ownBid))}
             ${item(`Ставка при чужом козыре · ${player.otherRounds}`, format(player.otherBid))}
           </dl>`;
@@ -410,7 +430,7 @@
   on("brand", e => {e.preventDefault(); leave();});
   function card(c, cls, position = null) {
     const s = G.suit(c), f = G.face(c), symbol = G.symbols[s];
-    const klass = `playing ${s === "h" || s === "d" ? "red" : ""} ${cls}`;
+    const klass = `playing suit-${s} ${cls}`;
     const label = `${({J:"Валет",Q:"Дама",K:"Король",A:"Туз"}[f] || f)}, ${G.suitNames[s]}`;
     const corner = `<span class="card-rank">${f}</span><i>${symbol}</i>`;
     const inside = `<span class="corner" aria-hidden="true">${corner}</span><span class="pip" aria-hidden="true">${symbol}</span><span class="corner flip" aria-hidden="true">${corner}</span>`;
@@ -598,12 +618,12 @@
     const key = avatarId(id);
     return `<span class="avatar avatar-${key}" aria-hidden="true">${avatarIcons[key][0]}</span>`;
   }
-  function avatarForSeat(i, showSticker = false) {
+  function avatarForSeat(i, showReaction = false) {
     const art = avatarMarkup(ranked || players[i] || !isBot(i, state) && seatNames[i] ? seatAvatars[i] : botAvatars[i]);
     const away = serverInfo ? Boolean(serverInfo.seatNames[i]) && !serverInfo.online[i]
       : !players[i] && (awayUntil[i] || 0) > Date.now();
     const badge = away ? '<span class="avatar-afk" role="img" aria-label="Игрок отошёл" title="Игрок отошёл">AFK</span>' : "";
-    const effect = showSticker ? `<span class="avatar-sticker" id="avatarSticker${i}" data-avatar-sticker="${i}" aria-hidden="true"></span>` : "";
+    const effect = showReaction ? `<span class="avatar-reaction" id="avatarReaction${i}" data-avatar-reaction="${i}" aria-hidden="true"></span>` : "";
     return `<span class="seat-avatar">${art}${effect}${badge}</span>`;
   }
   async function makeAvatarPhoto(file) {
@@ -1556,8 +1576,7 @@
   }
   function updateSpeech() {
     clearTimeout(speechTimer);
-    const layer = $("speech");
-    if (!layer || !state) return;
+    if (!state || !screen.querySelector(".game-screen")) return;
     const now = chatClock ? chatClock.time + performance.now() - chatClock.received : Date.now();
     const latest = new Map(), latestReaction = new Map();
     const showEmojis = hasCompanyAtTable();
@@ -1573,14 +1592,12 @@
         (entry.reaction ? latestReaction : latest).set(entry.seat, entry);
       }
     }
-    layer.innerHTML = [...latest.values()].map(entry => {
-      const position = (entry.seat - (seat ?? hostSeat) + 4) % 4;
-      return `<div class="speech speech-${position}">${esc(entry.text)}</div>`;
-    }).join("");
-    for (const effect of screen.querySelectorAll("[data-seat-reaction], [data-avatar-sticker]")) {
-      const avatarSticker = effect.dataset.avatarSticker;
-      const latest = latestReaction.get(Number(avatarSticker ?? effect.dataset.seatReaction));
-      const entry = Boolean(latest?.sticker) === (avatarSticker !== undefined) ? latest : null;
+    for (const bubble of screen.querySelectorAll("[data-seat-chat]")) {
+      const text = latest.get(Number(bubble.dataset.seatChat))?.text ?? "";
+      if (text !== bubble.textContent) bubble.textContent = text;
+    }
+    for (const effect of screen.querySelectorAll("[data-avatar-reaction]")) {
+      const entry = latestReaction.get(Number(effect.dataset.avatarReaction));
       const signature = entry ? `${entry.time}:${entry.sticker || entry.text}` : "";
       if (signature === (effect.dataset.reaction || "")) continue;
       effect.dataset.reaction = signature;
@@ -1655,9 +1672,21 @@
   function paintWatchers() {
     const control = $("watchers"), list = $("watchersList");
     if (control) control.textContent = `Зрители · ${watchers.length}`;
-    if (list) list.innerHTML = watchers.length ? `<ul class="members watcher-list">${watchers.map(watcher =>
-      `<li><strong>${esc(watcher.name)}</strong><span class="voice-indicators detailed">${voiceBadges(watcher, false, true)}</span></li>`).join("")}</ul>`
+    if (list) list.innerHTML = watchers.length ? `<ul class="members watcher-list">${watchers.map((watcher, i) =>
+      `<li data-voice-viewer="${i}"><strong>${esc(watcher.name)}</strong><span class="voice-indicators detailed">${voiceBadges(watcher, false, true)}</span></li>`).join("")}</ul>`
       : '<p class="muted">Зрителей пока нет.</p>';
+    if (list) paintSpeaking();
+  }
+  function paintSpeaking() {
+    for (const target of document.querySelectorAll("[data-voice-seat], [data-voice-viewer]")) {
+      const mic = target.querySelector(".mic-state.on");
+      if (!mic) continue;
+      const ids = target.dataset.voiceViewer === undefined
+        ? [voiceRoster.find(peer => peer.seat === Number(target.dataset.voiceSeat))?.id]
+        : watchers[Number(target.dataset.voiceViewer)]?.peers ?? [];
+      mic.classList.toggle("speaking", ids.some(id => voice.speaking(id)));
+    }
+    $("microphone")?.classList.toggle("speaking", voice.speaking(network?.id) && !voice.forcedMute);
   }
   function paintLiveRoom() {
     updateSpeech();
@@ -1672,6 +1701,7 @@
         target.innerHTML = badges;
       }
     }
+    paintSpeaking();
     paintCardPreview();
   }
   function voiceChanged() {
@@ -1741,6 +1771,7 @@
     };
   }
   function lobby() {
+    const scroll = screen.querySelector(".table-lobby") ? viewport.scrollTop : 0;
     const seatingChoice = managesTable() ? `<label>Рассадка<select id="seating">
       <option value="random" ${seating === "random" ? "selected" : ""}>Случайная</option>
       <option value="choose" ${seating === "choose" ? "selected" : ""}>Выбор мест</option></select></label>` : "";
@@ -1794,6 +1825,7 @@
     wireRoomButtons();
     paintLiveRoom();
     paintRankLobby();
+    viewport.scrollTop = scroll;
   }
   function applySeatOrder(source) {
     players = source.map(i => players[i]);
@@ -1877,6 +1909,7 @@
         viewers.set(member.viewerId, {
           name:member.name,
           joined:previous?.joined === true || member.voice,
+          peers:[...previous?.peers ?? [], ...(member.voice && member.peerId ? [member.peerId] : [])],
           mic:previous?.mic === true || member.voice && member.mic,
           listening:previous?.listening === true || member.voice && member.listening
         });
@@ -2081,6 +2114,9 @@
   }
   function render() {
     const g = state, relative = i => (i - (seat ?? hostSeat) + 4) % 4;
+    const scroll = viewport.scrollTop;
+    const sidebarScroll = screen.querySelector(".game-sidebar")?.scrollTop ?? 0;
+    const focused = screen.contains(document.activeElement) ? document.activeElement.id : "";
     const previousReactions = new Map([...screen.querySelectorAll(reactionSlots)]
       .filter(slot => slot.firstElementChild).map(slot => [slot.id, slot]));
     if (selectionRound !== g.number) {
@@ -2097,7 +2133,7 @@
     const revealed = g.revealedHands;
     const hand = seat === null || revealed ? "" : renderHand(g.hand, {selectable, playable, legal});
     const confirmation = seat !== null && !["result","redeal","over"].includes(g.phase)
-      ? `<label class="confirmation-toggle"><input id="skipConfirmation" type="checkbox" ${skipConfirmation ? "checked" : ""}>Без подтверждения</label>` : "";
+      ? `<div class="confirmation-row"><label class="confirmation-toggle"><input id="skipConfirmation" type="checkbox" ${skipConfirmation ? "checked" : ""}>Без подтверждения</label></div>` : "";
     const pauseButton = seat !== null && "pause" in g && g.phase !== "over" && !g.pause && !waitingForState
       ? button("pauseGame", "Перекур", "quiet") : "";
     const watchingRoom = Boolean(room && seat === null);
@@ -2130,11 +2166,11 @@
           ${g.dice ? (g.dice.rolls[i] ? diceRoll(g.dice.rolls[i]) : "") : `<small class="seat-tricks">Ставка ${g.bids[i] ?? "—"} · Взято ${g.tricks[i]}</small>`}
           ${revealed ? `<div class="revealed-cards" data-revealed-hand="${i}" role="group" aria-label="Карты игрока ${esc(displayName(i))}">
             ${revealed[i].map(value => card(value, "revealed-card")).join("")}</div>` : cardBacks(i, g.counts[i])}
-          <span class="seat-reaction" id="seatEmoji${i}" data-seat-reaction="${i}" aria-hidden="true"></span>
+          <span class="speech" data-seat-chat="${i}" aria-hidden="true"></span>
         </div>`;
       }).join("")}
       <div class="middle">${g.dice ? showDice(g.dice) : g.trick.map(p => card(p.card,`trickcard t${relative(p.seat)}`)).join("")}</div>
-      <div id="speech" class="speech-layer" aria-hidden="true"></div></div>
+      </div>
       ${hand ? `<div class="game-hand">${hand}</div>` : ""}
       ${watchingRoom ? '<div class="audience-controls" id="reactionDock"></div>' : ""}
       ${room ? `<div class="table-audio">${voicePanel()}</div>` : ""}</div>
@@ -2188,6 +2224,9 @@
       if (skipConfirmation) scheduleAutomaticChoice();
       else announceSelection(Boolean(selectedCard));
     });
+    if (focused) $(focused)?.focus({preventScroll:true});
+    screen.querySelector(".game-sidebar").scrollTop = sidebarScroll;
+    viewport.scrollTop = scroll;
     scheduleAutomaticChoice();
   }
   const previous = readSession();

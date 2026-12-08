@@ -92,6 +92,7 @@ function view(state, key, now) {
     if (state.seats.includes(id)) continue;
     const previous = watchers.get(m.viewer || id);
     watchers.set(m.viewer || id, {name:m.name, joined:previous?.joined || m.voice,
+      peers:[...previous?.peers ?? [], ...(m.voice && m.peer ? [m.peer] : [])],
       mic:previous?.mic || m.voice && m.mic, listening:previous?.listening || m.voice && m.listening});
   }
   const bots = botSeats(state);

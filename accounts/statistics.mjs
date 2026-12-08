@@ -1,6 +1,6 @@
-const rules = {minimumRounds:8, minimumTrumpRounds:3, ratGap:1, sniperGap:0.3};
-const compareBid = (a, b) => b.bid_total * a.rounds - a.bid_total * b.rounds;
-const compareCuts = (a, b) => b.cuts * a.cut_chances - a.cuts * b.cut_chances;
+const rules = {minimumRounds:8, minimumTrumpRounds:3, percentGames:20, ratGap:1, sniperGap:0.3};
+const compareRate = (numerator, denominator) => (a, b) => b[numerator] * a[denominator] - a[numerator] * b[denominator];
+const compareTotal = key => (a, b) => b[key] - a[key];
 const average = (total, rounds) => rounds ? total / rounds : null;
 function uniqueLeader(players, compare) {
   players.sort(compare);
@@ -14,20 +14,41 @@ export async function playerStatistics(db) {
       sum(json_extract(r.chances, '$[' || member.key || ']')) AS cut_chances
     FROM ranked_round_cuts AS r JOIN ranked_matches AS m ON m.id = r.match_id
     CROSS JOIN json_each(m.roster) AS member GROUP BY member.value
+  ), ordered_bids AS (
+    SELECT account_id, bid, row_number() OVER (PARTITION BY bid ORDER BY achieved_at, rowid) AS sequence
+    FROM ranked_bid_achievements
+  ), bid_totals AS (
+    SELECT account_id, count(*) AS high_bids,
+      max(bid = 11 AND sequence = 1) AS first11, max(bid = 12 AND sequence = 1) AS first12,
+      max(bid = 13 AND sequence = 1) AS first13
+    FROM ordered_bids GROUP BY account_id
   )
   SELECT a.login, coalesce(a.display_name, a.login) AS name,
-    sum(s.rounds) AS rounds, sum(s.bid_total) AS bid_total, sum(s.trick_total) AS trick_total,
-    sum(s.met_bid) AS met_bid, sum(s.own_rounds) AS own_rounds, sum(s.own_bid_total) AS own_bid_total,
-    sum(s.other_rounds) AS other_rounds, sum(s.other_bid_total) AS other_bid_total,
-    coalesce(c.cut_rounds, 0) AS cut_rounds, coalesce(c.cuts, 0) AS cuts, coalesce(c.cut_chances, 0) AS cut_chances
-    FROM player_match_stats AS s JOIN accounts AS a ON a.id = s.account_id
+    a.wins, a.losses, a.wins + a.losses AS games,
+    coalesce(sum(s.rounds), 0) AS rounds, coalesce(sum(s.bid_total), 0) AS bid_total,
+    coalesce(sum(s.trick_total), 0) AS trick_total, coalesce(sum(s.met_bid), 0) AS met_bid,
+    coalesce(sum(s.own_rounds), 0) AS own_rounds, coalesce(sum(s.own_bid_total), 0) AS own_bid_total,
+    coalesce(sum(s.other_rounds), 0) AS other_rounds, coalesce(sum(s.other_bid_total), 0) AS other_bid_total,
+    sum(CASE WHEN m.room GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]' THEN s.rounds ELSE 0 END) AS ranked_rounds,
+    coalesce(c.cut_rounds, 0) AS cut_rounds, coalesce(c.cuts, 0) AS cuts, coalesce(c.cut_chances, 0) AS cut_chances,
+    coalesce(b.high_bids, 0) AS high_bids, b.first11, b.first12, b.first13
+    FROM accounts AS a LEFT JOIN player_match_stats AS s ON s.account_id = a.id
+    LEFT JOIN ranked_matches AS m ON m.id = s.match_id
     LEFT JOIN cut_totals AS c ON c.account_id = s.account_id
-    GROUP BY s.account_id ORDER BY name COLLATE NOCASE, a.login_key`).all();
-  const topBid = uniqueLeader(results.filter(player => player.rounds >= rules.minimumRounds), compareBid);
-  const topCuts = uniqueLeader(results.filter(player => player.cut_rounds >= rules.minimumRounds && player.cut_chances > 0), compareCuts);
+    LEFT JOIN bid_totals AS b ON b.account_id = a.id
+    WHERE a.wins + a.losses > 0 OR s.match_id IS NOT NULL
+    GROUP BY a.id ORDER BY name COLLATE NOCASE, a.login_key`).all();
+  const eligible = results.filter(player => player.games >= rules.percentGames);
+  const rateLeader = (field, total) => uniqueLeader(eligible.filter(player => player[total] > 0), compareRate(field, total));
+  const countLeader = key => uniqueLeader(results.filter(player => player[key] >= 0), compareTotal(key));
+  const topBid = uniqueLeader(results.filter(player => player.rounds >= rules.minimumRounds), compareRate("bid_total", "rounds"));
+  const leaders = {
+    cuts: rateLeader("cuts", "cut_chances"), champion: rateLeader("wins", "games"), loser: rateLeader("losses", "games"),
+    jeweler: rateLeader("met_bid", "rounds"), gambler: countLeader("high_bids"), veteran: countLeader("ranked_rounds")
+  };
   return {rules, players:results.map(player => {
     const {login, name, rounds, bid_total, trick_total, met_bid, own_rounds, own_bid_total,
-      other_rounds, other_bid_total, cuts, cut_rounds, cut_chances} = player;
+      other_rounds, other_bid_total, cuts, cut_rounds, cut_chances, games, wins, losses, high_bids, ranked_rounds} = player;
     const titles = [];
     if (rounds >= rules.minimumRounds) {
       if (trick_total - bid_total >= rounds * rules.ratGap) titles.push("rat");
@@ -36,10 +57,12 @@ export async function playerStatistics(db) {
           gap * 10 >= own_rounds * other_rounds * (rules.sniperGap * 10)) titles.push("sniper");
       if (player === topBid) titles.push("curry");
     }
-    if (player === topCuts) titles.push("cuts");
+    for (const [title, owner] of Object.entries(leaders)) if (player === owner) titles.push(title);
+    for (const bid of [11,12,13]) if (player[`first${bid}`]) titles.push(`first${bid}`);
     return {login, name, rounds, titles, bid:average(bid_total, rounds), tricks:average(trick_total, rounds),
       metBid:average(met_bid, rounds), ownRounds:own_rounds, otherRounds:other_rounds,
       ownBid:average(own_bid_total, own_rounds), otherBid:average(other_bid_total, other_rounds),
-      cuts, cutRounds:cut_rounds, cutChances:cut_chances, cutRate:average(cuts, cut_chances)};
+      cuts, cutRounds:cut_rounds, cutChances:cut_chances, cutRate:average(cuts, cut_chances),
+      games, winRate:average(wins, games), lossRate:average(losses, games), highBids:high_bids, rankedRounds:ranked_rounds};
   })};
 }
