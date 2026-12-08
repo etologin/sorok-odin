@@ -28,12 +28,8 @@ main{max-width:1250px;margin:auto;padding:clamp(18px,3cqw,42px)}h1,h2,h3,p{margi
 .playing.suit-c { --suit-ink: #155a37; }
 .playing.suit-s { --suit-ink: #17191a; }
 .playing.suit-h { --suit-ink: #aa2634; }
-:root { --diamond-ink: #ffff00; }
+:root { --diamond-ink: #ce5800; }
 .playing.suit-d { --suit-ink: var(--diamond-ink); }
-.playing.suit-d :is(.card-rank, .corner i, .pip) {
-  -webkit-text-stroke: clamp(.8px, .07em, 1.6px) #34352b;
-  paint-order: stroke fill;
-}
 .playing .corner i { font-size: .9em; }
 .playing .pip { font-size: .63em; }
 .hero-card{position:absolute;width:clamp(130px,15cqw,207px);aspect-ratio:0.69;font-size:clamp(130px,15cqw,207px);box-shadow:8px 16px 25px #0a201c61}.hero-card:before{content:"";position:absolute;inset:12%;border:1px solid currentColor;opacity:.3;border-radius:50%}.hero-card.back{transform:translate(-27%,-8%) rotate(-18deg)}.hero-card.front{transform:translate(26%,8%) rotate(13deg)}
@@ -77,7 +73,7 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
   text-shadow: 0 0 11px #ff9a8b70;
 }
 .trump-badge.suit-d .trump-symbol, .chip[data-suit="d"] b { color: var(--diamond-ink); }
-.trump-badge.suit-d .trump-symbol { text-shadow: 0 0 11px #ffff0055; }
+.trump-badge.suit-d .trump-symbol { text-shadow: none; }
 .trump-copy {
   min-width: 0;
   display: grid;
