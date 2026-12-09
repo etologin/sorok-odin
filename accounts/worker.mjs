@@ -10,7 +10,6 @@ const roomPattern = /^\d{6}$/;
 const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const tokenPattern = /^[0-9a-f]{64}$/;
 const day = 24 * 60 * 60 * 1000;
-const trickDelay = 1300;
 const tableTtl = roomTtl;
 const tableOnlineWindow = 75 * 1000;
 
@@ -164,10 +163,10 @@ async function restoreMatch(db, id, account, room) {
 }
 
 async function matchUpdate(db, match, game) {
-  const delay = game.phase === "roll-result" ? Game.diceResultDelay : trickDelay;
+  const delay = game.phase === "roll-result" ? Game.diceResultDelay : Game.trickDisplayDelay;
   const collectAt = timedPhase(game) ? (match.collect_at || Date.now() + delay) : 0;
   const endsTournamentGame = match.winner === null && game.phase === "over" && idPattern.test(match.room);
-  if (endsTournamentGame) game.finishedAt = Date.now();
+  if (endsTournamentGame) game.finishedAt ??= Date.now();
   const result = await db.prepare(`UPDATE ranked_matches SET game = ?, collect_at = ?, winner = ?, version = version + 1
     WHERE id = ? AND version = ?`).bind(JSON.stringify(game), collectAt, game.winningTeam, match.id, match.version).run();
   if (result.meta.changes && endsTournamentGame) {
@@ -181,7 +180,7 @@ function timedPhase(game) {
 }
 
 function matchView(match, game, seat, names) {
-  return {seat, version:match.version, hostSeat:match.host_seat, players:names, state:Game.view(game, seat)};
+  return {seat, version:match.version, hostSeat:match.host_seat, players:names, serverTime:Date.now(), state:Game.view(game, seat)};
 }
 
 async function readMatch(db, match, account, body, changed) {

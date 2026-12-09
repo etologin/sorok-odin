@@ -742,6 +742,8 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
   .dice-stage .game-tools .quiet { padding-inline: 6px; }
 }
 .game-screen > .gamebar { margin: 0; min-width: 0; flex-wrap: wrap; }
+.game-title { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 9px; }
+.match-clock { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--gold); font: 600 13px/1.3 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 .gamebar .game-tools { flex: 1 1 8rem; justify-content: flex-end; }
 .game-tools { order: 1; gap: 5px; }
 .game-tools .quiet {

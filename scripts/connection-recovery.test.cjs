@@ -248,6 +248,53 @@ test("another player can join while the host is away and bots never play the hos
   } finally {database.close();}
 });
 
+test("a new arrival chooses an exact lobby seat without displacing an away player", async () => {
+  const {serveRoom} = await import("../accounts/rooms.mjs");
+  const database = roomDatabase();
+  const call = (kind, key, extra = {}) => serveRoom(database, "443322", {kind, ...extra}, key, null);
+  try {
+    await call("create", "owner");
+    await call("settings", "owner", {bots:false});
+    assert.equal((await call("join", "guest", {watch:true})).seat, null);
+    assert.equal((await call("choose-seat", "guest", {seat:3, sit:true})).seat, 3);
+    await call("sleep", "guest");
+    await call("join", "viewer", {watch:true});
+    const taken = await call("choose-seat", "viewer", {seat:3, sit:true});
+    assert.equal(taken.seat, null);
+    assert.match(taken.notice, /недоступно/);
+    assert.deepEqual(taken.free, [1,2]);
+    assert.equal((await call("join", "guest", {watch:true})).seat, 3);
+    assert.equal((await call("choose-seat", "guest", {seat:2, sit:true})).seat, 3);
+    assert.equal((await call("take-seat", "viewer")).seat, 1);
+  } finally {database.close();}
+});
+
+test("simultaneous claims on a bot give only the winner that bot's hand", async () => {
+  const {serveRoom} = await import("../accounts/rooms.mjs");
+  const Game = require("../game.js");
+  const database = roomDatabase();
+  const room = "443323";
+  const call = (kind, key, extra = {}) => serveRoom(database, room, {kind, ...extra}, key, null);
+  try {
+    await call("create", "owner", {startWithBots:true});
+    const state = JSON.parse(database.db.prepare("SELECT state FROM server_rooms WHERE room=?").get(room).state);
+    state.game = Game.deal(null,3);
+    state.due = Date.now() + 60000;
+    database.db.prepare("UPDATE server_rooms SET state=? WHERE room=?").run(JSON.stringify(state), room);
+    for (const key of ["first", "second"]) {
+      const viewer = await call("join", key, {watch:true});
+      assert.deepEqual(viewer.state.hand, []);
+    }
+    const views = await Promise.all(["first", "second"].map(key => call("choose-seat", key, {seat:2, sit:true})));
+    const won = views.find(view => view.seat === 2), lost = views.find(view => view.seat === null);
+    assert.deepEqual(won.state.hand, Game.view(state.game,2).hand);
+    assert.deepEqual(won.bots, [1,3]);
+    assert.deepEqual(lost.state.hand, []);
+    assert.match(lost.notice, /недоступно/);
+    assert.equal((await call("choose-seat", views[0] === lost ? "first" : "second", {seat:3, sit:true})).seat, 3);
+  } finally {database.close();}
+});
+
 test("seated players can restore the same hand and turn from a checkpoint after everyone lost the table", async t => {
   const {serveRoom, roomTtl, checkpointTtl} = await import("../accounts/rooms.mjs");
   const Game = require("../game.js");
@@ -407,7 +454,7 @@ test("a reported result credits the four accounts once without inventing played 
     assert.equal(report.run("missing-match", "a", "b", "c", "d").changes, 1);
     assert.equal(report.run("missing-match", "a", "b", "c", "d").changes, 0);
     assert.deepEqual(db.prepare("SELECT rating,wins,losses FROM accounts ORDER BY id").all().map(Object.values),
-      [[1025,1,0],[1025,1,0],[975,0,1],[975,0,1]]);
+      [[1016,1,0],[1016,1,0],[984,0,1],[984,0,1]]);
     assert.equal(db.prepare("SELECT count(*) AS rounds FROM player_match_stats").get().rounds, 0);
   } finally {database.close();}
 });
@@ -479,9 +526,9 @@ test("ranked recovery keeps the result and does not award the rating twice", asy
     game.winningTeam = 0;
     db.prepare("UPDATE ranked_matches SET game=?, winner=0, version=version+1 WHERE id=?")
       .run(JSON.stringify(game), id);
-    const balances = () => db.prepare("SELECT rating,wins,losses FROM accounts ORDER BY id").all();
+    const balances = () => roster.map(id => db.prepare("SELECT rating,wins,losses FROM accounts WHERE id=?").get(id));
     const before = balances();
-    assert.equal(before.reduce((sum, account) => sum + account.wins, 0), 2);
+    assert.deepEqual(before.map(Object.values), [[1016,1,0],[984,0,1],[1016,1,0],[984,0,1]]);
     remove();
     const result = await (await open(true)).json();
     assert.equal(result.state.winningTeam, 0);
@@ -550,17 +597,22 @@ test("statistics use minimum samples, a player's own trump comparison, and a uni
   assert.equal((await read()).players.some(player => player.titles.includes("curry")),false);
 });
 
-test("percentage titles use exact rates and require twenty ranked games", async () => {
+test("percentage titles use exact rates starting with the tenth finished ranked game", async () => {
   const {playerStatistics} = await import("../accounts/statistics.mjs");
   const data = (login, cuts, cut_chances, games, wins, met_bid) => ({login, cuts, cut_chances, games, wins,
     losses:games-wins, rounds:30, met_bid});
-  const results = [data("leader", 20, 50, 20, 12, 20), data("more cuts", 22, 70, 24, 11, 22), data("under threshold", 8, 8, 19, 19, 30)];
+  const results = [data("leader", 20, 50, 10, 6, 20), data("more cuts", 22, 70, 12, 5, 22),
+    data("nine wins", 8, 8, 9, 9, 30), data("nine losses", 0, 8, 9, 0, 0)];
   const read = () => playerStatistics({prepare:() => ({all:() => ({results})})});
-  const {players} = await read();
+  const {players, rules} = await read();
+  assert.equal(rules.percentGames,10);
   assert.equal(players[0].cutRate, .4);
-  assert.deepEqual(players.map(player => player.titles), [["cuts","champion"],["loser","jeweler"],[]]);
-  results.push(data("tie", 8, 20, 20, 10, 19));
+  assert.deepEqual(players.map(player => player.titles), [["cuts","champion"],["loser","jeweler"],[],[]]);
+  results.push(data("tie", 8, 20, 10, 5, 19));
   assert.equal((await read()).players.some(player => player.titles.includes("cuts")), false);
+  results[2] = data("ten wins", 8, 8, 10, 10, 30);
+  results[3] = data("ten losses", 0, 8, 10, 0, 0);
+  assert.deepEqual((await read()).players.map(player => player.titles), [[],[],["cuts","champion","jeweler"],["loser"],[]]);
 });
 
 test("large bid titles count completed contracts and use the first completion across matches", async () => {

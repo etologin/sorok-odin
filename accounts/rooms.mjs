@@ -54,7 +54,7 @@ function touch(state, now) {
   state.revision++;
   state.preview = null;
   const game = state.game;
-  state.due = !game || game.pause ? 0 : now + (game.phase === "roll-result" ? Game.diceResultDelay : game.phase === "trick" ? 1300 : 680);
+  state.due = !game || game.pause ? 0 : now + (game.phase === "roll-result" ? Game.diceResultDelay : game.phase === "trick" ? Game.trickDisplayDelay : 680);
 }
 
 function move(state, seat, action, now) {
@@ -264,10 +264,11 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
     } else if (kind === "settings" && manager) {
       if (typeof body.bots === "boolean") state.bots = body.bots;
       if (!game && !state.match && ["choose", "random"].includes(body.seating)) {state.seating = body.seating; state.swap = null;}
-    } else if (kind === "take-seat" && player < 0 && !state.match) {
-      const target = state.seats.indexOf(null);
-      if (target >= 0) state.seats[target] = key;
-    } else if (kind === "choose-seat" && !game && !state.match && seats.includes(body.seat)) {
+    } else if (player < 0 && !state.match && (kind === "take-seat" || kind === "choose-seat")) {
+      const target = kind === "choose-seat" ? body.seat : state.seats.indexOf(null);
+      if (seats.includes(target) && state.seats[target] === null) state.seats[target] = key;
+      else rejected = "Место уже недоступно. Выбери другое место.";
+    } else if (kind === "choose-seat" && !body.sit && !game && !state.match && seats.includes(body.seat)) {
       if (state.seats[body.seat] === null) {
         if (player >= 0) state.seats[player] = null;
         state.seats[body.seat] = key;

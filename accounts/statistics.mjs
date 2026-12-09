@@ -1,4 +1,4 @@
-const rules = {minimumRounds:8, minimumTrumpRounds:3, percentGames:20, ratGap:1, sniperGap:0.3};
+const rules = {minimumRounds:8, minimumTrumpRounds:3, percentGames:10, ratGap:1, sniperGap:0.3};
 const compareRate = (numerator, denominator) => (a, b) => b[numerator] * a[denominator] - a[numerator] * b[denominator];
 const compareTotal = key => (a, b) => b[key] - a[key];
 const average = (total, rounds) => rounds ? total / rounds : null;

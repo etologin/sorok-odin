@@ -11,6 +11,25 @@ function afterTrick(tricks, bids, scores = [0,0,0,0]) {
 }
 const names = ["A","B","C","D"];
 
+test("the party clock starts with the dice and spans every deal until the winning score", () => {
+  const game = Game.startDice();
+  assert.ok(Number.isFinite(game.startedAt));
+  const started = game.startedAt - 180000;
+  game.startedAt = started;
+  game.dice.rolls = [[6,6], [2,3], [1,1], [2,2]];
+  game.phase = "roll-result";
+  Game.finishDice(game);
+  assert.equal(game.startedAt, started);
+  const next = Game.deal(game);
+  assert.equal(Game.view(next, null).startedAt, started);
+  const final = afterTrick([4,3,3,3], [4,3,3,3], [40,0,0,0]);
+  final.startedAt = started;
+  Game.collect(final, names);
+  assert.equal(final.phase, "over");
+  assert.equal(Game.view(final, 1).finishedAt, final.history.at(-1).completedAt);
+  assert.ok(final.finishedAt > started);
+});
+
 test("cuts count overtaking the current opponent by rank or trump, including a later overcut", () => {
   const trick = (first, cards) => cards.map((card, i) => ({seat:(first + i) % 4, card}));
   const tricks = [trick(0, ["c9","c10","c7","c11"]), trick(2, ["h12","h13","s2","s5"]), trick(1, ["c12","h14","c9","c13"])];

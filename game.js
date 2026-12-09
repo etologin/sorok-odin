@@ -5,6 +5,7 @@ const FortyOne = (() => {
   const symbols = { s: "♠", h: "♥", c: "♣", d: "♦" };
   const suitNames = { c: "Крести", h: "Черви", s: "Пики", d: "Буби" };
   const diceResultDelay = 4500;
+  const trickDisplayDelay = 2000;
   const next = seat => (seat + 1) % 4;
   const suit = card => card[0];
   const rank = card => Number(card.slice(1));
@@ -27,7 +28,7 @@ const FortyOne = (() => {
     return byte[0] % max;
   }
   function round(old, dealer, hands) {
-    return { hands, dealer, turn: dealer === null ? null : next(dealer), phase: "trump", trump: null,
+    return { hands, dealer, startedAt:old ? old.startedAt : Date.now(), turn: dealer === null ? null : next(dealer), phase: "trump", trump: null,
       bids: Array(4).fill(null), tricks: [0,0,0,0], scores: old ? [...old.scores] : [0,0,0,0],
       number: old ? old.number + 1 : 1, trick: [], played: [], delta: [], winningTeam: null, history: old?.history ?? [] };
   }
@@ -35,7 +36,9 @@ const FortyOne = (() => {
     const dealer = old ? next(old.dealer) : firstDealer ?? randomBelow(4);
     const shuffled = shuffle(deck);
     const hands = Array.from({length: 4}, (_, i) => shuffled.slice(i * 13, i * 13 + 13).sort(compareCards));
-    return round(old, dealer, hands);
+    const game = round(old, dealer, hands);
+    if (old?.played?.length) game.previousDealLastTrick = old.played.at(-1);
+    return game;
   }
   function startDice(scores = [0,0,0,0]) {
     const turn = randomBelow(4);
@@ -51,7 +54,7 @@ const FortyOne = (() => {
   function finishDice(g) {
     if (g.pause || g.phase !== "roll-result") return;
     const leaders = diceLeaders(g.dice);
-    if (leaders.length === 1) Object.assign(g, deal(null, leaders[0]), {dice:null, scores:g.scores});
+    if (leaders.length === 1) Object.assign(g, deal(null, leaders[0]), {dice:null, scores:g.scores, startedAt:g.startedAt});
     else {
       g.turn = leaders[0];
       g.phase = "roll";
@@ -146,6 +149,7 @@ const FortyOne = (() => {
       ...cutStats(g.played, g.trump)});
     g.winningTeam = team;
     g.phase = g.winningTeam === null ? "result" : "over";
+    if (g.phase === "over") g.finishedAt = g.history.at(-1).completedAt;
   }
   function winnerIsSet(team, scores, delta, needed, remaining) {
     const candidates = needed.map((count, i) => i).filter(i => needed[i] > 0 && needed[i] <= remaining);
@@ -176,7 +180,7 @@ const FortyOne = (() => {
     return {...rest, pause: g.pause ?? null, hand: seat === null ? [] : [...hands[seat]].sort(compareCards),
       counts: hands.map(h => h.length), ...(revealed ? {revealedHands:hands.map(hand => [...hand])} : {})};
   }
-  return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, shuffle, deal, startDice, diceLeaders, diceResultDelay,
+  return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, compareCards, shuffle, deal, startDice, diceLeaders, diceResultDelay, trickDisplayDelay,
     finishDice, legal, winner, act, collect, matchWinner, cutStats, cutSound, view};
 })();
 if (typeof module !== "undefined") module.exports = FortyOne;

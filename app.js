@@ -5,6 +5,15 @@
   const A = RoomAccounts;
   const $ = id => document.getElementById(id);
   const viewport = $("gameViewport");
+  const trickDisplay = TrickDisplay.create(G, () => {
+    if (!screen.querySelector(".game-screen")) return;
+    if (state) render();
+    else lobby();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) trickDisplay.suspend();
+    else trickDisplay.painted();
+  });
   const esc = str => String(str).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const button = (id, label, cls = "primary") => `<button class="${cls}" id="${id}">${label}</button>`;
   const on = (id, fn) => { if ($(id)) $(id).onclick = fn; };
@@ -33,6 +42,7 @@
   let profileAvatar = "fox", seatAvatars = [];
   let voiceRoster = [], watchers = [], seatNames = [], awayUntil = [];
   let botsEnabled = true, reseating = false, seatSwap = null, cardPreview = null, effectTimer, seatExpiryTimer;
+  let matchClockTimer, legacyFirstSeen;
   let ranked, rankStarting = false, rankStartId, rankStartError = "";
   let ticketRequest, guestTicket, ticketLogin, ticketSent;
   let ticketAccepted, roomAccountTimer, profileRequest, nextProfileCheck = 0;
@@ -85,7 +95,9 @@
     refresh();
   }
   function openLeaders(tournament = false) {
-    showModal(`<h2>${tournament ? "Турнирный рейтинг" : "Рейтинг"}</h2>${resultsControls}<div id="leaderboard"></div>`);
+    const eloRules = `<details class="stats-rules"><summary>Как начисляются очки</summary>
+      <p>Сила пары — сумма рейтингов двух игроков. При равной силе каждый победитель получает 16 очков, а каждый проигравший теряет 16. Победа над более сильной парой приносит больше очков. Рейтинг может опуститься до нуля.</p></details>`;
+    showModal(`<h2>${tournament ? "Турнирный рейтинг" : "Рейтинг Эло"}</h2>${tournament ? "" : eloRules}${resultsControls}<div id="leaderboard"></div>`);
     const content = $("leaderboard");
     watchResults(tournament ? "tournament" : "rating", tournament ? A.tournamentLeaders : A.leaders, players => {
       if (!players.length) {
@@ -93,7 +105,7 @@
           : "Здесь появятся игроки после первой рейтинговой партии.";
         return;
       }
-      content.innerHTML = `<table class="scores leaderboard"><thead><tr><th>Место</th><th>Игрок</th><th>${tournament ? "Очки" : "Рейтинг"}</th><th>${tournament ? "Титулы" : "Победы"}</th></tr></thead>
+      content.innerHTML = `<table class="scores leaderboard"><thead><tr><th>Место</th><th>Игрок</th><th>${tournament ? "Очки" : "Эло"}</th><th>${tournament ? "Титулы" : "Победы"}</th></tr></thead>
         <tbody>${players.map((player, i) => `<tr${player.login === A.profile?.login ? ' class="my-rating"' : ""}><td>${i+1}</td>
         <td>${esc(player.name || player.login)}</td><td>${player.rating}</td><td>${player.wins}</td></tr>`).join("")}</tbody></table>`;
     });
@@ -125,7 +137,7 @@
           ${awards ? `<table class="scores"><thead><tr><th>Звание</th><th>Игрок</th></tr></thead><tbody>${awards}</tbody></table>` : '<p>Званий пока нет.</p>'}
         </details>
         <details class="stats-rules"${expanded ? " open" : ""}><summary>Как считаются звания</summary>
-          <p>Для званий по процентам нужно от ${rules.percentGames ?? 20} завершённых рейтинговых игр. При равенстве сравнительное звание ждёт единоличного лидера.</p>
+          <p>Для званий по процентам нужно от ${rules.percentGames ?? 10} завершённых рейтинговых игр. При равенстве сравнительное звание ждёт единоличного лидера.</p>
           <p>Звания за средние ставки и взятки считаются от ${rules.minimumRounds} раздач.</p>
           <ul>
             <li><strong>${titles.rat}</strong> в среднем берёт минимум на ${format(rules.ratGap)} взятку больше своей ставки.</li>
@@ -165,7 +177,7 @@
     });
   }
   function accountResults(profile) {
-    return `<div><dt>Рейтинг</dt><dd>${profile.rating}</dd></div><div><dt>Победы</dt><dd>${profile.wins}</dd></div>
+    return `<div><dt>Рейтинг Эло</dt><dd>${profile.rating}</dd></div><div><dt>Победы</dt><dd>${profile.wins}</dd></div>
       <div><dt>Поражения</dt><dd>${profile.losses}</dd></div>${profile.place ? `<div><dt>Место</dt><dd>${profile.place}</dd></div>` : ""}`;
   }
   function paintAccount() {
@@ -320,6 +332,10 @@
     <li>Если все выполнили ставки, оставшиеся карты открываются и раздача заканчивается со словом «По домам». Когда оставшиеся взятки уже не меняют победившую пару, партия тоже заканчивается досрочно.</li>
     <li>Пара побеждает, когда у одного 41 очко или больше, а у напарника счёт выше нуля. При одновременной победе сравниваются суммы пар. Если равны, играется ещё одна раздача.</li></ol>`));
   function clean() {
+    trickDisplay.reset();
+    if (dialog.open && $("seatPicker")) dialog.close();
+    clearTimeout(matchClockTimer);
+    legacyFirstSeen = undefined;
     tournamentView?.close();
     reactionPicker.reset();
     tournamentView = null;
@@ -486,7 +502,7 @@
   }
   function announceSelection(raised) {
     const key = selectionKey(state);
-    if (!room || !key || state.turn !== seat || waitingForState) return;
+    if (!room || !key || state.turn !== seat || waitingForState || trickDisplay.holding) return;
     if (mode === "guest" || network?.cloud) network.send({kind:"card-preview", key, raised});
     else setCardPreview(key, raised);
   }
@@ -503,7 +519,7 @@
   }
   function scheduleAutomaticChoice() {
     const table = state;
-    if (!skipConfirmation || seat === null || table?.turn !== seat || table.pause || waitingForState) return;
+    if (!skipConfirmation || seat === null || table?.turn !== seat || table.pause || waitingForState || trickDisplay.holding) return;
     const key = `${ranked?.version ?? revision}:${table.number}:${table.phase}:${seat}`;
     if (automaticTurn === key) return;
     const cardReady = table.phase === "play" && G.legal(table.hand, table.trick).includes(selectedCard);
@@ -512,7 +528,7 @@
     if (!cardReady && !decisionReady) return;
     const choice = cardReady ? selectedCard : selectedDecision;
     queueMicrotask(() => {
-      if (!skipConfirmation || state !== table || automaticTurn === key ||
+      if (!skipConfirmation || state !== table || trickDisplay.holding || automaticTurn === key ||
           choice !== (cardReady ? selectedCard : selectedDecision)) return;
       automaticTurn = key;
       if (!(cardReady ? playSelectedCard() : submitDecision())) automaticTurn = undefined;
@@ -763,7 +779,7 @@
           list.dataset.tables = signature;
           list.innerHTML = tables.length ? `<ul class="members public-tables">${tables.map(table => {
             const label = table.away ? "Ожидаем ведущего" : {lobby:"Набор игроков", playing:"Партия идёт", ranked:"Рейтинговая партия"}[table.phase];
-            const join = table.phase === "ranked" ? A.signedIn : table.seated < (table.phase === "playing" && !table.server ? 3 : 4);
+            const join = table.phase === "ranked" ? A.signedIn : table.seated < 4;
             return `<li><div><strong>Стол ${esc(table.host)}</strong><small>${label} · ${table.seated}/4</small></div>
               <div class="actions">${join ? `<button class="secondary" data-join="${esc(table.room)}" data-server="${Boolean(table.server)}">${table.phase === "ranked" ? "Войти" : "Сесть"}</button>` : ""}
               <button class="quiet" data-watch="${esc(table.room)}" data-server="${Boolean(table.server)}">Смотреть</button></div></li>`;
@@ -798,7 +814,7 @@
         ? previous : savedRooms().find(entry => entry.room === code);
       const token = returning?.identity.token ?? crypto.randomUUID();
       startServerRoom(code, {token, name:playerName(), watch:spectator, avatar:playerAvatar(), viewer:viewerId(code)},
-        returning?.owner === true, false);
+        returning?.owner === true, false, !spectator);
       return;
     }
     const sameSession = !host && previous?.mode === "guest" && previous.room === code
@@ -806,15 +822,15 @@
     clearInterval(directoryTimer);
     room = host ? String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000) : code;
     const identity = host ? null : {name:playerName(), token:sameSession ? previous.identity.token : crypto.randomUUID(),
-      spectator, watchOnly:spectator, avatar:avatarId(playerAvatar())};
-    startNetwork(host, identity, sameSession && previous.ready !== false);
+      spectator:true, watchOnly:spectator, avatar:avatarId(playerAvatar())};
+    startNetwork(host, identity, sameSession && previous.ready !== false, !host && !spectator);
   }
   function createServerTable(startWithBots = false) {
     const code = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
     startServerRoom(code, {token:crypto.randomUUID(), name:playerName(), watch:false,
       avatar:playerAvatar(), viewer:viewerId(code), startWithBots}, true, true);
   }
-  function startServerRoom(code, identity, owner, create) {
+  function startServerRoom(code, identity, owner, create, chooseOnEntry = false) {
     clearInterval(directoryTimer);
     room = code;
     mode = owner ? "host" : "guest";
@@ -827,7 +843,9 @@
         ? '<button id="offlinePractice" class="secondary" hidden>Сыграть с ботами на этом устройстве</button>' : ""}</div></section>`;
     on("cancel", () => {forgetSession(); setup();});
     on("offlinePractice", startSolo);
-    network = ServerRoom.connect(code, {...identity,kind:create ? "create" : "join"}, {
+    // Joining as a viewer obtains the live roster without taking the first vacant seat.
+    // A reconnecting token still recovers its reserved seat.
+    network = ServerRoom.connect(code, {...identity,watch:!create,kind:create ? "create" : "join"}, {
       change(path) {
         if (ranked && (path === null || path === "/matches/" + ranked.id)) {
           ranked.changed = true;
@@ -839,6 +857,7 @@
         serverInfo = message;
         owner = message.owner === true;
         mode = owner ? "host" : "guest";
+        if (!message.rankedId) identity.watch = message.seat === null;
         remember(true);
         if (message.seat !== null && (message.state || message.rankedId)) keepSavedRoom(code, identity, owner, message.title);
         else if (message.seat !== null) forgetSavedRoom(code, identity.token);
@@ -875,12 +894,15 @@
           if (repaint) state ? render() : lobby();
           else paintLiveRoom();
         }
+        refreshSeatPicker(chooseOnEntry);
+        chooseOnEntry = false;
         updateChat();
       },
       status(message, reconnecting = false) {
         if (message === networkStatus && reconnecting === waitingForState) return;
         networkStatus = message;
         waitingForState = reconnecting;
+        refreshSeatPicker();
         if (reconnecting) automaticTurn = undefined;
         painted = "";
         if (state) render();
@@ -901,7 +923,7 @@
     });
     syncRoomAccount();
   }
-  function startNetwork(host, identity, returning = false) {
+  function startNetwork(host, identity, returning = false, chooseOnEntry = false) {
     mode = host ? "host" : "guest";
     players = Array(4).fill(null);
     if (host) {
@@ -933,6 +955,7 @@
     function status(message) {
       if (!host && !ranked && (state || $("roomcode"))) waitingForState = true;
       networkStatus = message;
+      refreshSeatPicker();
       if (state) render();
       else if ($("roomcode")) lobby();
       else if ($("netMsg")) $("netMsg").textContent = message;
@@ -1024,6 +1047,8 @@
             else if (state) paintLiveRoom();
             else lobby();
           }
+          refreshSeatPicker(chooseOnEntry);
+          chooseOnEntry = false;
           updateChat();
           paintWatchers();
           syncRoomAccount();
@@ -1227,6 +1252,7 @@
   }
   function connectRanked(id, watch, force = false) {
     if (!force && ranked?.id === id && ranked.watch === watch) return;
+    trickDisplay.reset();
     if (ranked?.id !== id) GameSound.reset();
     stopRanked();
     state = null;
@@ -1251,10 +1277,11 @@
     const changed = match.version !== result.version || match.error || !state;
     const previousRounds = state?.history?.length ?? 0;
     const now = performance.now(), game = result.state;
+    if (Number.isFinite(result.serverTime)) match.clock = {time:result.serverTime, received:now};
     if (match.version !== result.version || !state) match.lastChange = now;
     const idle = now - match.lastChange;
     let delay;
-    if (!game.pause && ["trick", "roll-result"].includes(game.phase)) delay = match.watch ? 3500 : 1400;
+    if (!game.pause && ["trick", "roll-result"].includes(game.phase)) delay = match.watch ? 3500 : game.phase === "trick" ? G.trickDisplayDelay : 1400;
     else if (network?.connected || match.stream?.connected) delay = 25000;
     else if (game.pause || idle > 90000) delay = 15000;
     else if (idle > 20000) delay = 6500;
@@ -1355,7 +1382,7 @@
     if (game?.dice && !member.dice) return;
     const returning = seats.find(i => seatTokens[i] === token && players[i] === null);
     if (returning !== undefined) {assignSeat(member, token, returning); return;}
-    if (ranked || rankStarting || A.enabled && game && players.filter(Boolean).length >= 3) return;
+    if (ranked || rankStarting) return;
     assignSeat(member, token, findSeat());
   }
   function assignSeat(member, token, target) {
@@ -1493,7 +1520,12 @@
         }
         if (addChat(member.name, member.seat, text, reaction, sticker)) member.lastChat = Date.now();
       } else if (message.kind === "choose-seat") {
-        requestSeat(message.seat, member, token);
+        if (member.seat === null && !ranked && !rankStarting && seats.includes(message.seat) && canTakeSeat(message.seat, game)) {
+          if (!game?.dice || member.dice) {
+            assignSeat(member, token, message.seat);
+            broadcast();
+          }
+        } else if (!message.sit) requestSeat(message.seat, member, token);
         sendRoom(member, message.request);
       } else if (message.kind === "seat-swap" && member.seat !== null && typeof message.accept === "boolean") {
         answerSwap(member.seat, message.accept);
@@ -1752,10 +1784,39 @@
     paintVoice();
   }
   function takeSeatButton() {
-    if (serverInfo) return !ranked && seat === null && serverInfo.free.length ? button("takeSeat", "Занять место") : "";
-    return !ranked && (!A.enabled || !state || players.filter(Boolean).length < 3) && seat === null
-      && (state || seating === "random") && seats.some(i => canTakeSeat(i, state))
+    return !ranked && seat === null && seats.some(i => canTakeSeat(i, state))
       ? button("takeSeat", "Занять место") : "";
+  }
+  function refreshSeatPicker(open = false) {
+    if (seat !== null || ranked || serverInfo?.rankedId) {
+      if (dialog.open && $("seatPicker")) dialog.close();
+      return;
+    }
+    if (open && !dialog.open) {
+      const rows = seats.map(i => `<li><div><strong>Место ${i + 1}</strong><br><small></small></div>
+        <button class="secondary" data-sit-at="${i}" aria-label="Сесть на место ${i + 1}">Сесть</button></li>`).join("");
+      showModal(`<h2>Выбери место</h2><p class="muted" id="seatPickerHint"></p><ul class="members" id="seatPicker">${rows}</ul><p class="notice" role="status" id="seatPickerNotice"></p>`);
+      $("seatPicker").onclick = event => {
+        const control = event.target.closest("[data-sit-at]");
+        if (!control || waitingForState) return;
+        const target = Number(control.dataset.sitAt);
+        if (network?.send({kind:"choose-seat", seat:target, sit:true})) {
+          $("seatPickerNotice").textContent = `Занимаем место ${target + 1}…`;
+          for (const choice of $("seatPicker").querySelectorAll("button")) choice.disabled = true;
+        }
+      };
+    }
+    const picker = $("seatPicker");
+    if (!picker || !dialog.open) return;
+    $("seatPickerHint").textContent = !state && seating === "random" ? "Ведущий выбрал случайную рассадку. При старте места перемешаются." : "Места 1 и 3 играют в паре против мест 2 и 4.";
+    for (const i of seats) {
+      const free = canTakeSeat(i, state);
+      const row = picker.children[i], choice = row.querySelector("button");
+      row.querySelector("small").textContent = free ? (isBot(i, state) ? "Бот · " + bots[i] : "Свободно") : (players[i] || seatNames[i] || "Занято");
+      choice.hidden = !free;
+      choice.disabled = !free || waitingForState;
+    }
+    $("seatPickerNotice").textContent = networkStatus || (seats.some(i => canTakeSeat(i, state)) ? "" : "Все места заняты. Ты можешь остаться зрителем.");
   }
   function wireRoomButtons() {
     on("chat", openChat);
@@ -1768,7 +1829,7 @@
       botsEnabled = !botsEnabled;
       gameChanged();
     });
-    on("takeSeat", () => {if (!waitingForState) network.send({kind:"take-seat"});});
+    on("takeSeat", () => {if (!waitingForState) refreshSeatPicker(true);});
   }
   function displayName(i) {return (ranked && serverInfo?.seatNames[i]) || ranked?.names?.[i] || players[i] || state?.pause?.players[i]
     || (isBot(i, state) ? bots[i] : seatNames[i] || `Место ${i+1}`);}
@@ -1787,6 +1848,15 @@
     };
   }
   function lobby() {
+    if (screen.querySelector(".game-screen") && trickDisplay.beforeLobby()) {
+      // The server has already cleared the game. Retain the four visible cards
+      // until their paint window expires, without accepting another table action.
+      for (const control of screen.querySelectorAll(".game-screen :is(button, input):not(#leave, #tournamentBracket)")) {
+        control.disabled = true;
+      }
+      return;
+    }
+    trickDisplay.reset();
     const scroll = screen.querySelector(".table-lobby") ? viewport.scrollTop : 0;
     const seatingChoice = managesTable() ? `<label>Рассадка<select id="seating">
       <option value="random" ${seating === "random" ? "selected" : ""}>Случайная</option>
@@ -1959,7 +2029,7 @@
     clearTimeout(timer?.id);
     const collect = game.phase === "trick" || game.phase === "roll-result";
     if (!collect && !(bot && ["roll","trump","bid","play"].includes(game.phase))) {timer = null; return;}
-    const delay = game.phase === "roll-result" ? G.diceResultDelay : collect ? 1300 : Math.max(620, delayUntil - Date.now());
+    const delay = game.phase === "roll-result" ? G.diceResultDelay : collect ? G.trickDisplayDelay : Math.max(620, delayUntil - Date.now());
     const id = setTimeout(() => {
       timer = null;
       if (game !== scheduled || revision !== scheduledRevision || game.pause) return;
@@ -1972,7 +2042,7 @@
     timer = {id, game:scheduled, revision:scheduledRevision, bot, delayUntil};
   }
   function action(type,value) {
-    if (state?.pause || seat === null || waitingForState) return false;
+    if (state?.pause || seat === null || waitingForState || trickDisplay.holding) return false;
     if (ranked) {
       if (ranked.sending || ranked.error || navigator.onLine === false) return false;
       rankedMove(type, value);
@@ -2012,7 +2082,7 @@
       ${'<span class="card-back" aria-hidden="true"></span>'.repeat(count)}</div>`;
   }
   function paintCardPreview() {
-    const key = selectionKey(state);
+    const key = trickDisplay.holding ? null : selectionKey(state);
     for (const stack of screen.querySelectorAll("[data-backs]")) {
       stack.classList.toggle("card-raised", key !== null && cardPreview === key && Number(stack.dataset.backs) === state.turn);
     }
@@ -2062,8 +2132,8 @@
       <div class="trump-copy"><span>Козырь</span><strong>${s ? G.suitNames[s] : "Выбирают"}</strong>
       ${player ? `<small title="${esc(player)}">${esc(player)}</small>` : ""}</div></div>`;
   }
-  function controls() {
-    const g = state, mine = g.turn === seat && !waitingForState;
+  function controls(g) {
+    const mine = g.turn === seat && !waitingForState;
     const selectingBid = canSelectBid(g) && !waitingForState;
     if (g.pause) {
       const canResume = !waitingForState && mayResume(seat, g.pause);
@@ -2128,8 +2198,37 @@
     }
     return `<div><h3 role="status">${esc(title)}</h3>${detail ? `<p>${esc(detail)}</p>` : ""}</div><div class="choices">${choices}${waitingForState ? "" : takeSeatButton()}</div>`;
   }
+  function matchTimeNow() {
+    const sync = ranked?.clock ?? chatClock;
+    return sync ? sync.time + performance.now() - sync.received : Date.now();
+  }
+  function matchClockMarkup(g) {
+    const end = g.finishedAt ?? (g.phase === "over" ? g.history?.at(-1)?.completedAt : null);
+    let start = g.startedAt;
+    if (!start) {
+      legacyFirstSeen ??= matchTimeNow();
+      start = Math.min(legacyFirstSeen, g.history?.[0]?.completedAt ?? Infinity, end ?? Infinity);
+    }
+    const label = g.startedAt ? "Время партии" : "Время партии с первого известного момента";
+    return `<span class="match-clock" role="timer" aria-label="${label}" title="${label}"><span aria-hidden="true">◷</span>
+      <time id="matchClock" data-start="${Number(start)}" data-end="${Number(end) || 0}" data-exact="${Boolean(g.startedAt)}"></time></span>`;
+  }
+  function paintMatchClock() {
+    clearTimeout(matchClockTimer);
+    const clock = $("matchClock");
+    if (!clock || document.hidden) return;
+    const end = Number(clock.dataset.end);
+    const elapsed = Math.max(0, (end || matchTimeNow()) - Number(clock.dataset.start));
+    const seconds = Math.floor(elapsed / 1000), minutes = Math.floor(seconds / 60);
+    const pad = n => String(n).padStart(2, "0");
+    const duration = (minutes >= 60 ? Math.floor(minutes / 60) + ":" : "") + pad(minutes % 60) + ":" + pad(seconds % 60);
+    clock.textContent = (clock.dataset.exact === "true" ? "" : "≥ ") + duration;
+    clock.dateTime = "PT" + seconds + "S";
+    if (!end) matchClockTimer = setTimeout(paintMatchClock, Math.ceil(1000 - elapsed % 1000));
+  }
+  document.addEventListener("visibilitychange", paintMatchClock);
   function render() {
-    const g = state, relative = i => (i - (seat ?? hostSeat) + 4) % 4;
+    const g = trickDisplay.view(state, seat), relative = i => (i - (seat ?? hostSeat) + 4) % 4;
     const scroll = viewport.scrollTop;
     const sidebarScroll = screen.querySelector(".game-sidebar")?.scrollTop ?? 0;
     const focused = screen.contains(document.activeElement) ? document.activeElement.id : "";
@@ -2140,11 +2239,12 @@
       selectionRound = g.number;
     }
     const inPlay = g.phase === "play" || g.phase === "trick";
-    const selectable = inPlay && !g.pause && !waitingForState;
+    const canPreselect = state.number === g.number && ["play", "trick"].includes(state.phase) && state.hand.length === g.hand.length;
+    const selectable = inPlay && !g.pause && !waitingForState && canPreselect;
     const playable = selectable && g.phase === "play" && g.turn === seat;
     const legal = playable ? G.legal(g.hand, g.trick) : g.hand;
     if (!inPlay || !legal.includes(selectedCard)) selectedCard = null;
-    GameSound.muteForTrump(g.phase === "trump" && g.turn === seat);
+    GameSound.muteForTrump(state.phase === "trump" && state.turn === seat);
     matchEffect(GameSound.update(g, seat, playingPhase(g) && !waitingForState && g.turn === seat));
     const revealed = g.revealedHands;
     const hand = seat === null || revealed ? "" : renderHand(g.hand, {selectable, playable, legal});
@@ -2159,7 +2259,7 @@
       ${mode === "tournament" && g.phase !== "over" ? button("tournamentBracket", "К сетке", "quiet") : ""}</div>`;
     const trump = g.dice ? "" : trumpBadge(g);
     screen.innerHTML = `<section class="game-screen${!hand ? " without-hand" : ""}${g.dice ? " dice-stage" : ""}${watchingRoom ? " watching-room" : ""}">
-      <div class="gamebar"><div><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Партия без рейтинга" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>
+      <div class="gamebar"><div><div class="game-title"><h2>${g.dice ? "Броски костей" : `Раздача ${g.number}`}</h2>${matchClockMarkup(g)}</div><small>${mode === "tournament" ? "Турнирная партия" : ranked ? "Рейтинговая партия" : room ? "Партия без рейтинга" : "Игра с ботами"}${seat === null ? " · Зритель" : ""}</small></div>
         ${audience}${g.dice && !watchingRoom ? "" : tools}</div>
       <div class="game-stage">
       <div class="felt${revealed ? " revealed-felt" : ""}">${revealed
@@ -2193,7 +2293,7 @@
       <div class="game-sidebar">
         ${statusMarkup()}
         <div class="turn-area">
-        <div class="controls${g.pause ? " paused" : ""}">${controls()}${confirmation}</div>
+        <div class="controls${g.pause ? " paused" : ""}">${controls(g)}${confirmation}</div>
         ${g.dice && !watchingRoom ? tools : ""}</div>
         ${room && seat !== null ? '<div class="reaction-dock" id="reactionDock"></div>' : ""}
         ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;
@@ -2240,9 +2340,11 @@
       if (skipConfirmation) scheduleAutomaticChoice();
       else announceSelection(Boolean(selectedCard));
     });
+    paintMatchClock();
     if (focused) $(focused)?.focus({preventScroll:true});
     screen.querySelector(".game-sidebar").scrollTop = sidebarScroll;
     viewport.scrollTop = scroll;
+    trickDisplay.painted();
     scheduleAutomaticChoice();
   }
   const previous = readSession();
