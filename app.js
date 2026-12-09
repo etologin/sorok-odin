@@ -1558,7 +1558,7 @@
   }
   function reactionMarkup(entry) {
     return TableStickers.valid(entry.sticker)
-      ? `<span class="table-sticker" role="img" aria-label="${esc(TableStickers.label(entry.sticker))}">${TableStickers.art(entry.sticker, {playback:entry.time})}</span>`
+      ? `<table-sticker class="table-sticker" role="img" aria-label="${esc(TableStickers.label(entry.sticker))}">${TableStickers.art(entry.sticker, {playback:true})}</table-sticker>`
       : `<span class="reaction-emoji" data-emoji="${esc(entry.text)}" role="img" aria-label="${esc(reactions.defaults.get(entry.text) || entry.text)}">${reactionFace(entry.text)}</span>`;
   }
   function paintReaction(slot, markup) {

@@ -11,15 +11,46 @@ const TableStickers = (() => {
   const label = id => common.get(id)?.[1] ?? "Стикер";
   const shared = [...common.keys()].map(id => ({id, name:label(id)}));
 
-  function art(id, {lazy = false, playback} = {}) {
+  function art(id, {lazy = false, playback = false} = {}) {
     if (common.has(id)) {
       const [symbol, title, color] = common.get(id);
       return `<span class="sticker-art sticker-card ${color}"><b aria-hidden="true">${symbol}</b><small>${title}</small></span>`;
     }
     const source = A.stickerUrl(id);
-    const url = source && Number.isFinite(playback) ? `${source}?play=once#${playback}` : source;
-    return url ? `<img class="sticker-art" src="${url}" crossorigin="anonymous" decoding="async" alt="" ${lazy ? 'loading="lazy"' : ""}>` : "";
+    if (!source) return "";
+    if (playback) return `<img class="sticker-art" data-play-once="${source}?play=once" alt="">`;
+    return `<img class="sticker-art" src="${source}" crossorigin="anonymous" decoding="async" alt="" ${lazy ? 'loading="lazy"' : ""}>`;
   }
+
+  customElements.define("table-sticker", class extends HTMLElement {
+    async connectedCallback() {
+      const image = this.querySelector("img[data-play-once]");
+      if (!image || this.request) return;
+      const request = this.request = new AbortController();
+      try {
+        // Cache the file at its stable HTTP URL, but start an independent animation on each send.
+        const response = await fetch(image.dataset.playOnce, {signal:request.signal});
+        if (!response.ok) throw new Error("Не удалось загрузить стикер");
+        const file = await response.blob();
+        if (request.signal.aborted || !this.isConnected) return;
+        this.playbackUrl = URL.createObjectURL(file);
+        image.src = this.playbackUrl;
+      } catch {
+        if (!request.signal.aborted) image.alt = "Не удалось загрузить стикер";
+      }
+    }
+
+    disconnectedCallback() {
+      // A table redraw moves the same reaction back into the document in this turn.
+      queueMicrotask(() => {
+        if (this.isConnected) return;
+        this.request?.abort();
+        this.request = null;
+        if (this.playbackUrl) URL.revokeObjectURL(this.playbackUrl);
+        this.playbackUrl = null;
+      });
+    }
+  });
 
   async function validate(file) {
     if (file.size > 10000000) throw new Error("Размер файла должен быть до 10 МБ.");
