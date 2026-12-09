@@ -9,7 +9,7 @@
   <meta name="accounts-reserve" content="https://sorok-odin.tail8cb0f5.ts.net">
   <meta name="local-bot-model" content="bot-model.js?v=7">
   <title>Сорок один · Карточная игра</title>
-  <link rel="stylesheet" href="style.css?v=37">
+  <link rel="stylesheet" href="style.css?v=38">
   <link rel="preload" href="assets/dice-roll-1.wav" as="fetch" crossorigin>
   <link rel="preload" href="assets/dice-roll-2.wav" as="fetch" crossorigin>
   <script defer src="orientation.js?v=1"></script>
@@ -17,7 +17,7 @@
   <script defer src="game.js?v=12"></script>
   <script defer src="bot.js?v=9"></script>
   <script defer src="network.js?v=14"></script>
-  <script defer src="sound.js?v=10"></script>
+  <script defer src="sound.js?v=11"></script>
   <script defer src="voice.js?v=16"></script>
   <script defer src="accounts.js?v=15"></script>
   <script defer src="server-room.js?v=5"></script>
@@ -31,7 +31,14 @@
 <div id="gameViewport">
 <div id="gameLayout">
 <header><a class="brand" href="#" id="brand"><span class="mark">♠</span>Сорок один</a>
-  <div class="actions"><button class="quiet" id="account" hidden>Аккаунт</button><button class="quiet" id="sound" aria-label="Звук" aria-pressed="true">Звук</button>
+  <div class="actions"><button class="quiet" id="account" hidden>Аккаунт</button>
+  <details class="sound-menu" id="soundMenu"><summary class="quiet">Звук</summary>
+    <div class="sound-options">
+      <div class="sound-level"><label for="soundVolume">Громкость игры</label><output id="soundGameLevel" for="soundVolume" aria-hidden="true">100%</output></div>
+      <input id="soundVolume" type="range" min="0" max="100" step="1" value="100">
+      <button type="button" class="quiet" id="sound">Выключить звук</button>
+      <small id="soundPause" hidden>Звук на паузе до выбора козыря</small>
+    </div></details>
   <button class="quiet" id="rules">Правила</button><details class="orientation-menu"><summary class="quiet" aria-label="Ориентация" title="Ориентация">↻</summary>
     <div class="orientation-options" role="group" aria-label="Ориентация экрана">
       <button type="button" class="quiet" data-orientation="auto">Авто</button>

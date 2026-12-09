@@ -1,6 +1,11 @@
 "use strict";
 const GameSound = (() => {
   const button = document.getElementById("sound");
+  const menu = document.getElementById("soundMenu");
+  const summary = menu.querySelector("summary");
+  const slider = document.getElementById("soundVolume");
+  const readout = document.getElementById("soundGameLevel");
+  const pauseNotice = document.getElementById("soundPause");
   const cardCues = Array.from({length:10}, (_, i) => `card-move-${i + 1}`);
   const cutCues = ["cutCombo", "cutSword", "cutKatana"];
   const cues = {
@@ -12,14 +17,23 @@ const GameSound = (() => {
   };
   const buffers = new Map(), voices = new Set();
   let audio, output, previous, lastCardCue, forced = false, muted = false, nextLoad = 0;
-  try {muted = localStorage.getItem("41-muted") === "true";} catch {}
+  let volume = 100;
+  try {
+    muted = localStorage.getItem("41-muted") === "true";
+    const saved = Number(localStorage.getItem("41-volume"));
+    if (Number.isInteger(saved) && saved >= 1 && saved <= 100) volume = saved;
+  } catch {}
 
   function paint() {
-    button.textContent = muted || forced ? "Без звука" : "Звук";
-    button.setAttribute("aria-pressed", String(!muted && !forced));
+    const level = muted ? 0 : volume;
+    summary.textContent = muted || forced ? "Без звука" : "Звук";
+    slider.value = String(level);
+    slider.setAttribute("aria-valuetext", level + "%");
+    readout.value = level + "%";
+    button.textContent = muted ? "Включить звук" : "Выключить звук";
     button.disabled = forced;
-    button.title = forced ? "Звук на паузе до выбора козыря" : "";
-    if (output) output.gain.value = muted || forced ? 0 : 1;
+    pauseNotice.hidden = !forced;
+    if (output) output.gain.value = forced ? 0 : level / 100;
   }
   function unlock() {
     if (muted) return;
@@ -58,12 +72,27 @@ const GameSound = (() => {
     wave.start(start);
     wave.stop(start + length);
   }
-  button.onclick = () => {
-    muted = !muted;
-    try {localStorage.setItem("41-muted", String(muted));} catch {}
+  function setVolume(level) {
+    muted = level === 0;
+    if (!muted) volume = level;
+    try {
+      localStorage.setItem("41-muted", String(muted));
+      localStorage.setItem("41-volume", String(volume));
+    } catch {}
     paint();
     unlock();
-  };
+  }
+  slider.addEventListener("input", () => setVolume(slider.valueAsNumber));
+  button.onclick = () => setVolume(muted ? volume : 0);
+  document.addEventListener("pointerdown", event => {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+  menu.addEventListener("keydown", event => {
+    if (menu.open && event.key === "Escape") {
+      menu.open = false;
+      summary.focus();
+    }
+  });
   document.addEventListener("pointerdown", unlock, {passive:true});
   document.addEventListener("keydown", unlock);
   paint();
