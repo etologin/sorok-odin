@@ -35,11 +35,13 @@ function correct(db, id, winners, losers) {
 }
 
 for (const [label, ratings, winner, delta] of [
-  ["differently rated partners with equal team totals", {a:1800,b:1000,c:200,d:1000}, 0, 16],
-  ["favorite pair wins", {a:1800,b:1100,c:1000,d:900}, 0, 3],
-  ["underdog pair wins", {a:1800,b:1100,c:1000,d:900}, 1, 29],
+  ["differently rated partners with equal team totals", {a:1800,b:1000,c:200,d:1000}, 0, 25],
+  ["favorite pair wins", {a:1800,b:1100,c:1000,d:900}, 0, 15],
+  ["underdog pair wins", {a:1800,b:1100,c:1000,d:900}, 1, 35],
+  ["round only the final points, keeping fractional pair averages", {a:1041,b:1000,c:1000,d:1000}, 0, 24],
+  ["round half a point up", {a:1040,b:1000,c:1000,d:1000}, 0, 25],
   ["overwhelming favorite still earns one point", {a:2200,b:4,c:2200,d:12}, 0, 1],
-  ["loser's balance stops at zero", {a:1200,b:1,c:800,d:1999}, 0, 16],
+  ["loser's balance stops at zero", {a:1200,b:1,c:800,d:1999}, 0, 25],
 ]) {
   test("team Elo: " + label, t => {
     const db = database(t);
@@ -60,8 +62,8 @@ test("overlapping matches settle from the current team ratings exactly once", t 
   start(db, "first");
   start(db, "second", ["a","d","e","f"]);
   finish(db, "first", 0);
-  finish(db, "second", 0); // 2016 versus 1984 after the first result, so 15 points per player.
-  const settled = [[1031,2,0],[984,0,1],[1016,1,0],[969,0,2],[1015,1,0],[985,0,1]];
+  finish(db, "second", 0); // Averages of 1012.5 and 987.5: 24.375 rounds to 24.
+  const settled = [[1049,2,0],[975,0,1],[1025,1,0],[951,0,2],[1024,1,0],[976,0,1]];
   assert.deepEqual(balances(db), settled);
   db.exec("DELETE FROM ranked_matches WHERE id='second'");
   start(db, "second", ["a","d","e","f"]);
@@ -74,7 +76,7 @@ test("a manual correction uses the same pair Elo and can be retried", t => {
   seed(db, {a:1800,b:1100,c:1000,d:900});
   correct(db, "reported", ["b","d"], ["a","c"]);
   correct(db, "reported", ["b","d"], ["a","c"]);
-  assert.deepEqual(balances(db), [[1771,0,1],[1129,1,0],[971,0,1],[929,1,0]]);
+  assert.deepEqual(balances(db), [[1765,0,1],[1135,1,0],[965,0,1],[935,1,0]]);
 });
 
 test("tournament games and placement awards stay separate from ordinary Elo", t => {
@@ -93,7 +95,7 @@ test("tournament games and placement awards stay separate from ordinary Elo", t 
   assert.deepEqual(db.prepare("SELECT points FROM tournament_awards ORDER BY place").all().map(r => r.points), [200,100,50,25]);
 });
 
-test("upgrading the previous flat ratings preserves past results, corrections and ongoing games", t => {
+test("upgrading the previous flat and Elo ratings preserves past results, corrections and ongoing games", t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   // Build the pre-Elo rating and recovery schema using the original migrations.
@@ -125,5 +127,22 @@ test("upgrading the previous flat ratings preserves past results, corrections an
   }
   assert.deepEqual(balances(db), old);
   finish(db, "ongoing", 1); // Underdog team 1950 defeats team 2850: 30, from the imported balances.
-  assert.deepEqual(balances(db), [[1795,2,2],[1105,2,2],[995,2,2],[905,2,2],[1099,9,12]]);
+  const elo = [[1795,2,2],[1105,2,2],[995,2,2],[905,2,2],[1099,9,12]];
+  assert.deepEqual(balances(db), elo);
+
+  start(db, "in-progress");
+  const receipts = () => db.prepare("SELECT * FROM rating_results ORDER BY source, result_id").all();
+  const saved = receipts();
+  db.exec(sql("migrations/0009_pair_average_rating.sql"));
+  assert.deepEqual(receipts(), saved);
+  assert.deepEqual(balances(db), elo);
+  db.exec("DELETE FROM ranked_matches WHERE id='ongoing'");
+  start(db, "ongoing");
+  finish(db, "ongoing", 1);
+  correct(db, "manual-before", ["a","c"], ["b","d"]);
+  assert.deepEqual(balances(db), elo);
+  finish(db, "in-progress", 1); // Existing balance averages of 1005 versus 1395: underdogs earn 35.
+  assert.deepEqual(balances(db), [[1760,2,3],[1140,3,2],[960,2,3],[940,3,2],[1099,9,12]]);
+  correct(db, "manual-after", ["a","c"], ["b","d"]); // 1360 versus 1040: favorites earn 17.
+  assert.deepEqual(balances(db), [[1777,3,3],[1123,3,3],[977,3,3],[923,3,3],[1099,9,12]]);
 });

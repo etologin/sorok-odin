@@ -96,7 +96,8 @@
   }
   function openLeaders(tournament = false) {
     const eloRules = `<details class="stats-rules"><summary>Как начисляются очки</summary>
-      <p>Сила пары — сумма рейтингов двух игроков. При равной силе каждый победитель получает 16 очков, а каждый проигравший теряет 16. Победа над более сильной парой приносит больше очков. Рейтинг может опуститься до нуля.</p></details>`;
+      <p>Сравниваются средние рейтинги двух пар перед начислением. При равных рейтингах каждый победитель получает 25 очков. За каждые 40 очков разницы победа над более сильной парой приносит на очко больше, над более слабой — на очко меньше.</p>
+      <p>Например, при средних рейтингах 1000 и 1400 победа первой пары приносит каждому по 35 очков, победа второй — по 15. С каждого соперника снимается столько же. Изменение округляется до ближайшего целого, минимум за победу — 1 очко. Личный рейтинг может опуститься до нуля.</p></details>`;
     showModal(`<h2>${tournament ? "Турнирный рейтинг" : "Рейтинг Эло"}</h2>${tournament ? "" : eloRules}${resultsControls}<div id="leaderboard"></div>`);
     const content = $("leaderboard");
     watchResults(tournament ? "tournament" : "rating", tournament ? A.tournamentLeaders : A.leaders, players => {
@@ -111,8 +112,20 @@
     });
   }
   function openStatistics() {
-    showModal(`<h2>Статистика игроков</h2><p class="muted stats-scope">Рейтинговые раздачи и турниры</p>${resultsControls}<div id="playerStats"></div>`);
+    showModal(`<h2>Статистика игроков</h2><div class="stats-nav" role="group" aria-label="Вид статистики">
+      <button id="showPlayers" class="secondary" aria-pressed="true">Игроки</button>
+      <button id="showPairs" class="secondary" aria-pressed="false">Связки</button></div>
+      ${resultsControls}<div id="playerStats"></div><div id="pairStats" hidden></div>`);
     const panel = $("playerStats");
+    const pairPanel = $("pairStats");
+    function selectView(pairs) {
+      panel.hidden = pairs;
+      pairPanel.hidden = !pairs;
+      $("showPlayers").setAttribute("aria-pressed", String(!pairs));
+      $("showPairs").setAttribute("aria-pressed", String(pairs));
+    }
+    on("showPlayers", () => selectView(false));
+    on("showPairs", () => selectView(true));
     const points = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:1});
     const format = value => value === null ? "—" : points.format(value);
     const titles = {rat:"Крысиный король", sniper:"Слепой снайпер", curry:"Стэф Карри", cuts:"Мозгоёб",
@@ -120,7 +133,32 @@
       first11:"Сын маминой подруги", first12:"Рандом клатч", first13:"Бог рандома"};
     const cutPercent = new Intl.NumberFormat("ru-RU", {style:"percent", maximumFractionDigits:1});
     const rate = value => Number.isFinite(value) ? cutPercent.format(value) : "—";
-    watchResults("statistics", A.statistics, ({players, rules}) => {
+    function paintPairs(pairs) {
+      if (!pairs.length) {
+        pairPanel.textContent = "Связки появятся после первой завершённой рейтинговой партии.";
+        return;
+      }
+      const filter = $("pairMember")?.value;
+      const members = new Map(pairs.flatMap(pair => pair.players.map(p => [p.login, p.name])));
+      const options = [...members].sort((a, b) => a[1].localeCompare(b[1], "ru"));
+      pairPanel.innerHTML = `<label class="stats-picker">Участник связки
+        <select id="pairMember"><option value="">Все игроки</option>${options.map(([login, name]) =>
+          `<option value="${esc(login)}">${esc(name)}</option>`).join("")}</select></label>
+        <table class="scores pair-stats"><caption>Завершённые рейтинговые партии</caption>
+          <thead><tr><th scope="col">Пара</th><th scope="col">Игры</th><th scope="col">Победы</th><th scope="col">% побед</th></tr></thead>
+          <tbody></tbody></table>`;
+      const member = $("pairMember"), body = pairPanel.querySelector("tbody");
+      if (members.has(filter)) member.value = filter;
+      function rows() {
+        const matches = member.value ? pairs.filter(pair => pair.players.some(p => p.login === member.value)) : pairs;
+        body.innerHTML = matches.map(pair => `<tr><th scope="row">${pair.players.map(p => esc(p.name)).join(" + ")}</th>
+          <td>${points.format(pair.games)}</td><td>${points.format(pair.wins)}</td><td>${rate(pair.winRate)}</td></tr>`).join("");
+      }
+      member.onchange = rows;
+      rows();
+    }
+    watchResults("statistics", A.statistics, ({players, rules, pairs = []}) => {
+      paintPairs(pairs);
       if (!players.length) {
         panel.textContent = "Статистика появится после первой рейтинговой раздачи.";
         return;
@@ -130,7 +168,7 @@
       const awardsOpen = panel.querySelector(".stats-awards")?.open;
       const awards = Object.entries(titles).flatMap(([id, title]) => players.filter(player => player.titles.includes(id))
         .map(player => `<tr><th scope="row">${title}</th><td>${esc(player.name)}</td></tr>`)).join("");
-      panel.innerHTML = `<label class="stats-picker">Игрок
+      panel.innerHTML = `<p class="muted stats-scope">Рейтинговые раздачи и турниры</p><label class="stats-picker">Игрок
         <select id="statsPlayer">${players.map(player => `<option value="${esc(player.login)}">${esc(player.name)}</option>`).join("")}</select></label>
         <div id="statsSummary" aria-live="polite"></div>
         <details class="stats-awards"${awardsOpen ? " open" : ""}><summary>Таблица званий</summary>
@@ -143,7 +181,7 @@
             <li><strong>${titles.rat}</strong> в среднем берёт минимум на ${format(rules.ratGap)} взятку больше своей ставки.</li>
             <li><strong>${titles.sniper}</strong> при чужом козыре ставит в среднем минимум на ${format(rules.sniperGap)} выше, чем при своём. Нужно хотя бы по ${rules.minimumTrumpRounds} раздачи со своим и чужим козырем.</li>
             <li><strong>${titles.curry}</strong> держит самую высокую среднюю ставку среди игроков с достаточным числом раздач. При равенстве звание ждёт единоличного лидера.</li>
-            <li><strong>${titles.cuts}</strong> держит самый высокий процент срезов. Срез — это ход, которым ты перебил ведущую карту соперника старшей картой той же масти или козырем. Процент считается от всех твоих ходов, когда во взятке вёл соперник.</li>
+            <li><strong>${titles.cuts}</strong> держит самый высокий процент срезов. Срез — это ход, которым ты перебил ведущую карту соперника старшей картой той же масти или козырем. В знаменателе — все твои ходы при лидирующем сопернике, даже когда перебить было нечем. Учитываются раздачи с записью срезов за рейтинговыми и турнирными столами, в том числе в ещё идущих партиях.</li>
             <li><strong>${titles.champion}</strong> и <strong>${titles.loser}</strong> получают лидеры по проценту побед и поражений соответственно.</li>
             <li><strong>${titles.gambler}</strong> выполнил больше всех ставок от 7 взяток.</li>
             <li><strong>${titles.veteran}</strong> сыграл больше всех раздач в рейтинговых играх.</li>
@@ -162,7 +200,8 @@
             ${item("Средние взятки", format(player.tricks))}
             ${item("Выполнение ставки", rate(player.metBid))}
             ${item("Раздачи", points.format(player.rounds))}
-            ${item("Срезы", Number.isFinite(player.cutRate) ? `${cutPercent.format(player.cutRate)} · ${points.format(player.cuts)} из ${points.format(player.cutChances)}` : "—")}
+            ${item("Срезы", `${Number.isFinite(player.cutRate) ? `${cutPercent.format(player.cutRate)} · ${points.format(player.cuts)} из ${points.format(player.cutChances)}` : "—"}
+              <small class="cut-coverage">Раздач с записью — ${points.format(player.cutRounds ?? 0)}${player.rounds >= player.cutRounds ? ` из ${points.format(player.rounds)}` : ""}${Number.isInteger(player.cutGames) ? `<br>Партий с записью — ${points.format(player.cutGames)}` : ""}</small>`)}
             ${item("Рейтинговые игры", points.format(player.games ?? 0))}
             ${item("Победы", rate(player.winRate))}
             ${item("Поражения", rate(player.lossRate))}

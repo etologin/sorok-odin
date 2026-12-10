@@ -454,7 +454,7 @@ test("a reported result credits the four accounts once without inventing played 
     assert.equal(report.run("missing-match", "a", "b", "c", "d").changes, 1);
     assert.equal(report.run("missing-match", "a", "b", "c", "d").changes, 0);
     assert.deepEqual(db.prepare("SELECT rating,wins,losses FROM accounts ORDER BY id").all().map(Object.values),
-      [[1016,1,0],[1016,1,0],[984,0,1],[984,0,1]]);
+      [[1025,1,0],[1025,1,0],[975,0,1],[975,0,1]]);
     assert.equal(db.prepare("SELECT count(*) AS rounds FROM player_match_stats").get().rounds, 0);
   } finally {database.close();}
 });
@@ -528,7 +528,7 @@ test("ranked recovery keeps the result and does not award the rating twice", asy
       .run(JSON.stringify(game), id);
     const balances = () => roster.map(id => db.prepare("SELECT rating,wins,losses FROM accounts WHERE id=?").get(id));
     const before = balances();
-    assert.deepEqual(before.map(Object.values), [[1016,1,0],[984,0,1],[1016,1,0],[984,0,1]]);
+    assert.deepEqual(before.map(Object.values), [[1025,1,0],[975,0,1],[1025,1,0],[975,0,1]]);
     remove();
     const result = await (await open(true)).json();
     assert.equal(result.state.winningTeam, 0);
@@ -654,15 +654,24 @@ test("a saved round or recovered match contributes its cut counts exactly once",
     const save = () => db.prepare("UPDATE ranked_matches SET game=? WHERE id='test-cuts'").run(JSON.stringify(game));
     const insert = () => addMatch.run(JSON.stringify(roster), JSON.stringify(roster), JSON.stringify(game));
     insert();
-    game.history.push({number:1,bids:[3,3,4,2],tricks:[3,2,5,3],cuts:[1,2,4,0],cutChances:[8,8,10,9]});
+    game.history.push({number:1,bids:[3,3,4,2],tricks:[3,2,5,3]}); // Older round, before cut tracking.
+    game.history.push({number:2,bids:[3,3,4,2],tricks:[3,2,5,3],cuts:[1,2,4,0],cutChances:[8,8,10,9]});
     save();
     save();
+    const stats = {prepare:sql => ({all:() => ({results:db.prepare(sql).all()})})};
+    async function checkCoverage() {
+      const player = (await playerStatistics(stats)).players.find(item => item.login === "third");
+      assert.deepEqual([player.cutRounds, player.cutGames, player.cuts, player.cutChances, player.cutRate], [1,1,4,10,.4]);
+    }
+    await checkCoverage(); // Recorded rounds also count while the match is still in progress.
     db.exec("DELETE FROM ranked_matches WHERE id='test-cuts'");
+    await checkCoverage(); // Only the checkpoint holds the roster.
     insert();
     assert.equal(db.prepare("SELECT count(*) AS n FROM ranked_round_cuts").get().n,1);
-    const result = await playerStatistics({prepare:sql => ({all:() => ({results:db.prepare(sql).all()})})});
-    const player = result.players.find(item => item.login === "third");
-    assert.equal(player.cutRounds, 1);
-    assert.equal(player.cutRate, .4);
+    db.exec("UPDATE ranked_matches SET winner=0 WHERE id='test-cuts'");
+    await checkCoverage();
+    db.exec("DELETE FROM ranked_matches WHERE id='test-cuts'");
+    db.exec("DELETE FROM ranked_match_checkpoints WHERE id='test-cuts'");
+    await checkCoverage(); // The settled ranked result still identifies each player's seat.
   } finally {database.close();}
 });

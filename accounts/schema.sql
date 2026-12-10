@@ -265,7 +265,7 @@ CREATE TABLE IF NOT EXISTS rating_results (
   result_id TEXT NOT NULL,
   roster TEXT NOT NULL CHECK (json_array_length(roster) = 4),
   winner INTEGER NOT NULL CHECK (winner IN (0, 1)),
-  points INTEGER CHECK (points BETWEEN 1 AND 32),
+  points INTEGER CHECK (points >= 1),
   PRIMARY KEY (source, result_id)
 );
 
@@ -287,11 +287,10 @@ AFTER INSERT ON rating_results
 WHEN NEW.points IS NULL
 BEGIN
   -- Freeze a single delta from all four pre-result ratings before updating either team.
-  -- The difference in pair sums divided by 800 equals the difference in averages divided by 400.
+  -- Each pair has two players: (winner average - loser average) / 40 is the signed sum / 80.
   UPDATE rating_results SET points = (
     SELECT CASE WHEN count(DISTINCT a.id) = 4 THEN
-      max(1, min(32, round(32.0 / (1.0 + pow(10.0,
-        sum(CASE WHEN seat.key % 2 = NEW.winner THEN a.rating ELSE -a.rating END) / 800.0)))))
+      max(1, round(25 - sum(CASE WHEN seat.key % 2 = NEW.winner THEN a.rating ELSE -a.rating END) / 80.0))
       ELSE raise(ABORT, 'Ranked result requires four distinct accounts') END
     FROM json_each(NEW.roster) AS seat JOIN accounts AS a ON a.id = seat.value
   ) WHERE source = NEW.source AND result_id = NEW.result_id;
