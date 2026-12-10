@@ -141,6 +141,7 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
     const data = {owner:key, seats:[key,null,null,null], members:{[key]:member}, seating:"random", bots:true,
       revision:0, due:0, chat:[], game:null, match:null, reseating:false, swap:null, preview:null};
     if (body.startWithBots === true) {
+      data.seats = Game.shuffle(data.seats);
       data.game = Game.startDice();
       touch(data, now);
     }
@@ -244,7 +245,7 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
         if (!ids.every(Boolean) || new Set(ids).size !== 4) return error(409, "Для рейтинга нужны четыре разных аккаунта.");
       }
       if (state.seating === "random") {
-        const order = Game.shuffle(seats);
+        const order = Game.seatOrder(state.seats);
         state.seats = order.map(i => state.seats[i]);
         if (state.startScores) state.startScores = order.map(i => state.startScores[i]);
       }
@@ -269,12 +270,11 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
         if (typeof outcome?.winner === "number") {
           state.match = null;
           state.startScores = [0,0,0,0];
-          state.seating = "choose";
           state.reseating = true;
           touch(state, now);
         }
       } else if (game && !game.pause && ["result", "redeal", "over"].includes(game.phase)) {
-        if (game.phase === "over") {state.game = null; state.startScores = [0,0,0,0]; state.seating = "choose"; state.reseating = true;}
+        if (game.phase === "over") {state.game = null; state.startScores = [0,0,0,0]; state.reseating = true;}
         else state.game = Game.deal(game);
         touch(state, now);
       }

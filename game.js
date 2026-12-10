@@ -27,6 +27,21 @@ const FortyOne = (() => {
     do {crypto.getRandomValues(byte);} while (byte[0] >= limit);
     return byte[0] % max;
   }
+  function seatOrder(occupied) {
+    const seats = [0, 1, 2, 3], choices = [];
+    const full = occupied.every(Boolean);
+    for (const first of seats) for (const second of seats) {
+      if (first === second) continue;
+      const [a, b] = seats.filter(i => i !== first && i !== second);
+      for (const order of [[first, second, a, b], [first, second, b, a]]) {
+        // Everyone sees their own avatar at the bottom. Rotating a full table looks identical.
+        const changed = full ? order.some((old, i) => old !== (first + i) % 4)
+          : order.some((old, i) => occupied[old] !== occupied[i]);
+        if (changed) choices.push(order);
+      }
+    }
+    return choices.length ? choices[randomBelow(choices.length)] : seats;
+  }
   function round(old, dealer, hands) {
     return { hands, dealer, startedAt:old ? old.startedAt : Date.now(), turn: dealer === null ? null : next(dealer), phase: "trump", trump: null,
       bids: Array(4).fill(null), tricks: [0,0,0,0], scores: old ? [...old.scores] : [0,0,0,0],
@@ -180,7 +195,7 @@ const FortyOne = (() => {
     return {...rest, pause: g.pause ?? null, hand: seat === null ? [] : [...hands[seat]].sort(compareCards),
       counts: hands.map(h => h.length), ...(revealed ? {revealedHands:hands.map(hand => [...hand])} : {})};
   }
-  return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, compareCards, shuffle, deal, startDice, diceLeaders, diceResultDelay, trickDisplayDelay,
+  return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, compareCards, shuffle, seatOrder, deal, startDice, diceLeaders, diceResultDelay, trickDisplayDelay,
     finishDice, legal, winner, act, collect, matchWinner, cutStats, cutSound, view};
 })();
 if (typeof module !== "undefined") module.exports = FortyOne;

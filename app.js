@@ -1264,28 +1264,43 @@
     }
     if ($("seating")) $("seating").disabled = rankStarting;
   }
+  async function createRankedMatch(request, link) {
+    try {return await A.createMatch(request);}
+    catch (error) {
+      if (error.status && error.status < 500) throw error;
+      await new Promise(resolve => setTimeout(resolve, 650));
+      if (network === link && mode === "host") return A.createMatch(request);
+    }
+  }
   async function startRanked() {
     if (mode !== "host" || game || ranked || rankStarting || !A.profile) return;
     const tickets = rankTickets();
     if (!seats.every(i => players[i] && (i === hostSeat || tickets[i]))) return;
-    const signature = JSON.stringify([hostSeat, seating, tickets]);
-    if (rankStartId?.signature !== signature) {
-      rankStartId = {signature, id:crypto.randomUUID(), order:seating === "random" ? G.shuffle(seats) : seats};
+    const signature = JSON.stringify([A.profile.login, hostSeat, seating, seats.map(i => seatTokens[i] ?? null)]);
+    const resuming = rankStartId?.signature === signature;
+    if (!resuming) {
+      rankStartId = {signature, id:crypto.randomUUID(), order:matchSeatOrder()};
     }
     const plan = rankStartId, link = network;
     rankStarting = true;
     rankStartError = "";
+    saveHostSession();
     paintRankLobby();
     const request = {id:plan.id, room, hostSeat:plan.order.indexOf(hostSeat),
       tickets:plan.order.map(i => tickets[i]), dice:roomUsesDice()};
     try {
-      let result;
-      try {result = await A.createMatch(request);}
-      catch (error) {
-        if (error.status && error.status < 500) throw error;
-        await new Promise(resolve => setTimeout(resolve, 650));
+      let result = await createRankedMatch(request, link);
+      if (network !== link || mode !== "host") return;
+      if (resuming) {
+        // A peer can renew its ticket or sign into another account on the same device.
+        const actual = await Promise.all(request.tickets.map((ticket, i) =>
+          i === request.hostSeat ? i : A.seat(result.id, ticket)));
         if (network !== link || mode !== "host") return;
-        result = await A.createMatch(request);
+        if (actual.some((seat, i) => seat !== i)) {
+          plan.id = request.id = crypto.randomUUID();
+          saveHostSession();
+          result = await createRankedMatch(request, link);
+        }
       }
       if (network !== link || mode !== "host") return;
       applySeatOrder(plan.order);
@@ -1962,7 +1977,7 @@
     }
     const picker = $("seatPicker");
     if (!picker || !dialog.open) return;
-    $("seatPickerHint").textContent = !state && seating === "random" ? "Ведущий выбрал случайную рассадку. При старте места перемешаются." : "Места 1 и 3 играют в паре против мест 2 и 4.";
+    $("seatPickerHint").textContent = !state && seating === "random" ? "Ведущий выбрал случайную рассадку. Места перемешиваются перед каждой партией." : "Места 1 и 3 играют в паре против мест 2 и 4.";
     for (const i of seats) {
       const free = canTakeSeat(i, state);
       const row = picker.children[i], choice = row.querySelector("button");
@@ -2037,7 +2052,7 @@
       ${A.enabled ? "" : `<div><p class="muted">Код для друзей</p><span class="roomcode">${room}</span></div>`}
       <ul class="members">${seatChoices}</ul></div>
       <div class="lobby-settings">${seatingChoice}
-      <p class="muted">${seating === "random" ? "Места распределятся при старте." : "Места 1 и 3 играют против 2 и 4."}</p>
+      <p class="muted">${seating === "random" ? "Места перемешиваются перед каждой партией." : "Места 1 и 3 играют против 2 и 4."}</p>
       ${swapNotice}
       ${serverInfo?.owner ? button("customGame", "Своя игра", "secondary") : ""}
       <p class="muted">${managesTable() ? (botsEnabled ? "Если игроков меньше четырёх, свободные места займут боты." : "Боты выключены. За столом должно быть четверо.") : "Ждём начала партии."}</p>
@@ -2069,6 +2084,15 @@
     paintRankLobby();
     viewport.scrollTop = scroll;
   }
+  function matchSeatOrder() {
+    if (seating !== "random") return seats;
+    const now = Date.now();
+    const occupied = seats.map(i => {
+      if (i === hostSeat) return "host";
+      return players[i] || awayUntil[i] > now ? seatTokens[i] : null;
+    });
+    return G.seatOrder(occupied);
+  }
   function applySeatOrder(source) {
     players = source.map(i => players[i]);
     seatTokens = source.map(i => seatTokens[i]);
@@ -2085,9 +2109,10 @@
   }
   function start() {
     if (network?.cloud) {if (managesTable()) network.send({kind:"start"}); return;}
-    if (mode === "guest" || ranked || rankStarting || mode === "host" && !botsEnabled && !players.every(Boolean)) return;
+    if (mode === "guest" || ranked || rankStarting || mode === "host" && (game || !botsEnabled && !players.every(Boolean))) return;
     if (A.enabled && mode === "host" && players.every(Boolean)) {startRanked(); return;}
-    if (mode === "host" && seating === "random") applySeatOrder(G.shuffle(seats));
+    if (mode === "host") applySeatOrder(matchSeatOrder());
+    rankStartId = null;
     reseating = false;
     seatSwap = null;
     clearMatchEffect();
@@ -2139,6 +2164,10 @@
       accountSeats:game || ranked ? undefined : checkedAccounts(),
       rankedId:ranked?.id, resync:true, ack:Number.isSafeInteger(ack) ? ack : undefined});
   }
+  function saveHostSession() {
+    saveSession({mode:"host", room, game, seatTokens, seatAvatars, seatNames, awayUntil, revision, chat, hostSeat, seating, botsEnabled, reseating,
+      rankStartId, rankedId:ranked?.id, tableKey:publicTable?.key, name:players[hostSeat]});
+  }
   function broadcast(paint = true) {
     if (mode === "host") {
       const members = [...connections.values()];
@@ -2158,8 +2187,7 @@
       }
       watchers = [...viewers.values()];
       if (voice.active && network?.id) voiceRoster.push({id:network.id, seat:hostSeat, mic:voice.microphoneReady, listening:voice.listening});
-      saveSession({mode:"host", room, game, seatTokens, seatAvatars, seatNames, awayUntil, revision, chat, hostSeat, seating, botsEnabled, reseating,
-        rankedId:ranked?.id, tableKey:publicTable?.key, name:players[hostSeat]});
+      saveHostSession();
       publishTable();
     }
     if (mode === "solo") saveSession({mode:"solo", game, revision, name:players[0]});
@@ -2273,7 +2301,6 @@
   function returnToSeating() {
     stopRanked();
     state = game = null;
-    seating = "choose";
     reseating = true;
     seatSwap = null;
     clearTimeout(timer?.id);
@@ -2538,6 +2565,9 @@
       seating = previous.seating ?? "random";
       botsEnabled = previous.botsEnabled !== false;
       reseating = previous.reseating === true;
+      const plan = previous.rankStartId;
+      if (!game && !previous.rankedId && validToken(plan?.id) && Array.isArray(plan.order)
+          && plan.order.length === 4 && seats.every(i => plan.order.includes(i))) rankStartId = plan;
       nickname = previous.name;
       if (A.enabled && validTicket(previous.tableKey)) publicTable = {room, key:previous.tableKey};
       startNetwork(true, null, true);
