@@ -2235,9 +2235,17 @@
     if (network?.cloud || mode === "guest") return network.send({kind:"action", revision, action:{type,value}});
     return applyAction(seat, {type,value});
   }
-  function scoreTable() {
-    return `<table class="scores"><thead><tr><th>Игрок</th><th>Ставка</th><th>Взятки</th><th>Очки</th></tr></thead><tbody>${players.map((_,i) =>
-      `<tr><td>${esc(displayName(i))}${i === seat ? " · ты" : ""}</td><td>${state.bids[i] ?? "—"}</td><td>${state.tricks[i]}</td><td>${state.scores[i]}${state.delta.length ? ` (${state.delta[i] > 0 ? "+" : ""}${state.delta[i]})` : ""}</td></tr>`).join("")}</tbody></table>`;
+  function signedRating(delta) {
+    return delta < 0 ? `−${Math.abs(delta)}` : delta > 0 ? `+${delta}` : "0";
+  }
+  function scoreTable(table) {
+    const changes = ranked && mode !== "tournament" && table.phase === "over" ? table.ratingChanges : null;
+    return `<table class="scores"><thead><tr><th>Игрок</th><th>Ставка</th><th>Взятки</th><th>Очки</th></tr></thead><tbody>${seats.map(i => {
+      const change = changes?.[i];
+      const rating = change ? `<small class="match-rating">Рейтинг <span class="rating-after">${esc(change.after)}</span>
+        <strong class="rating-change" data-direction="${Math.sign(change.delta)}" title="Изменение рейтинга">${signedRating(change.delta)}</strong></small>` : "";
+      return `<tr><td>${esc(displayName(i))}${i === seat ? " · ты" : ""}${rating}</td><td>${table.bids[i] ?? "—"}</td><td>${table.tricks[i]}</td><td>${table.scores[i]}${table.delta.length ? ` (${table.delta[i] > 0 ? "+" : ""}${table.delta[i]})` : ""}</td></tr>`;
+    }).join("")}</tbody></table>`;
   }
   function scoreHistory() {
     const history = state.history || [];
@@ -2362,7 +2370,11 @@
       detail = g.phase === "redeal" ? "Общая стоимость ставок меньше 11." : "Результаты игроков в таблице счёта.";
       if (ranked) {
         if (g.phase === "over") {
-          detail = mode === "tournament" ? "Результат учтён в серии. Турнирные очки начисляются после определения всех мест." : "Рейтинг обновлён.";
+          if (mode === "tournament") detail = "Результат учтён в серии. Турнирные очки начисляются после определения всех мест.";
+          else if (g.ratingChanges) {
+            const own = seat === null ? null : g.ratingChanges[seat];
+            detail = own ? `Твой рейтинг ${own.before} → ${own.after} (${signedRating(own.delta)})` : "Изменения рейтинга — в таблице счёта.";
+          }
           if (managesTable()) choices = button("advance", "Следующая игра");
           if (mode === "tournament") choices = button("advance", "К сетке турнира");
         } else if (seat !== null) choices = button("advance", "Следующая раздача");
@@ -2481,12 +2493,18 @@
         <div class="controls${g.pause ? " paused" : ""}">${controls(g)}${confirmation}</div>
         ${g.dice && !watchingRoom ? tools : ""}</div>
         ${room && seat !== null ? '<div class="reaction-dock" id="reactionDock"></div>' : ""}
-        ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable()}</div>` : ""}</div></section>`;
+        ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable(g)}</div>` : ""}</div></section>`;
     if (previousReactions.size) for (const slot of screen.querySelectorAll(reactionSlots)) {
       const previous = previousReactions.get(slot.id);
       if (previous) slot.replaceWith(previous);
     }
-    on("score", () => showModal(`<h2>Счёт партии</h2>${scoreTable()}<div class="score-history">${scoreHistory()}</div>
+    const scoreDialog = $("matchScore");
+    if (dialog.open && ranked && scoreDialog?.dataset.match === ranked.id && g.phase === "over" &&
+        g.ratingChanges && !scoreDialog.querySelector(".match-rating")) {
+      scoreDialog.innerHTML = scoreTable(g);
+      $("modalBody").querySelector(".score-history").innerHTML = scoreHistory();
+    }
+    on("score", () => showModal(`<h2>Счёт партии</h2><div id="matchScore" data-match="${esc(ranked?.id || "")}">${scoreTable(g)}</div><div class="score-history">${scoreHistory()}</div>
       ${mode === "guest" && room ? button("syncGame", "Обновить стол", "quiet") : ""}`));
     on("syncGame", () => {dialog.close(); network.send({kind:"sync"});});
     on("pauseGame", () => requestPause(true));

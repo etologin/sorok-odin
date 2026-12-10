@@ -180,8 +180,13 @@ function timedPhase(game) {
   return !game.pause && ["trick", "roll-result"].includes(game.phase);
 }
 
-function matchView(match, game, seat, names) {
-  return {seat, version:match.version, hostSeat:match.host_seat, players:names, serverTime:Date.now(), state:Game.view(game, seat)};
+async function matchView(db, match, game, seat, names) {
+  const state = Game.view(game, seat);
+  if (state.phase === "over" && roomPattern.test(match.room)) {
+    const receipt = await db.prepare("SELECT balances FROM match_rating_changes WHERE match_id = ?").bind(match.id).first();
+    if (receipt) state.ratingChanges = JSON.parse(receipt.balances).map(([before, after]) => ({before, after, delta:after - before}));
+  }
+  return {seat, version:match.version, hostSeat:match.host_seat, players:names, serverTime:Date.now(), state};
 }
 
 async function readMatch(db, match, account, body, changed, sendPush) {
@@ -195,20 +200,20 @@ async function readMatch(db, match, account, body, changed, sendPush) {
     else Game.collect(game, names);
     if (await matchUpdate(db, match, game)) {match.version++; changed(match.room);}
     else return latestView(db, match.id, seat, names);
-    return matchView(match, game, seat, names);
+    return matchView(db, match, game, seat, names);
   }
-  if (!body || body.version !== match.version || game.phase === "over") return matchView(match, game, seat, names);
+  if (!body || body.version !== match.version || game.phase === "over") return matchView(db, match, game, seat, names);
   let updated = game;
   if (body.type === "pause") {
-    if (game.pause) return matchView(match, game, seat, names);
+    if (game.pause) return matchView(db, match, game, seat, names);
     game.pause = {seat, name:names[seat], players:names};
   } else if (body.type === "resume") {
-    if (!game.pause || (game.pause.seat !== seat && match.host_seat !== seat)) return matchView(match, game, seat, names);
+    if (!game.pause || (game.pause.seat !== seat && match.host_seat !== seat)) return matchView(db, match, game, seat, names);
     game.pause = null;
   } else if (body.type === "advance" && !game.pause && ["redeal", "result"].includes(game.phase)) {
     updated = Game.deal(game);
   } else {
-    if (!Game.act(game, seat, body)) return matchView(match, game, seat, names);
+    if (!Game.act(game, seat, body)) return matchView(db, match, game, seat, names);
     if (body.type === "trump") game.trumpBy = names[seat];
   }
   if (await matchUpdate(db, match, updated)) {
@@ -217,14 +222,14 @@ async function readMatch(db, match, account, body, changed, sendPush) {
     if (body.type === "resume" && roomPattern.test(match.room)) {
       sendPush(match.room,{match:match.id,kind:"resumed",id:crypto.randomUUID(),at:Date.now()},{account:account.id});
     }
-    return matchView(match, updated, seat, names);
+    return matchView(db, match, updated, seat, names);
   }
   return latestView(db, match.id, seat, names);
 }
 
 async function latestView(db, id, seat, names) {
   const latest = await getMatch(db, id);
-  return matchView(latest, JSON.parse(latest.game), seat, names);
+  return matchView(db, latest, JSON.parse(latest.game), seat, names);
 }
 
 async function updateTable(db, env, request, close) {
