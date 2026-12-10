@@ -27,6 +27,7 @@ const RoomAccounts = (() => {
     const error = new Error(payload?.error || "Сервис аккаунтов временно недоступен.");
     error.status = status;
     error.code = payload?.code;
+    if (Number.isFinite(payload?.retryAt)) error.retryAt = payload.retryAt;
     return error;
   }
 
@@ -137,7 +138,8 @@ const RoomAccounts = (() => {
   async function call(path, body, authenticated = true, options = {}) {
     if (!service) throw new Error("Аккаунты пока недоступны.");
     const replayable = (options.method ?? (body === undefined ? "GET" : "POST")) === "GET" ||
-      path === "/login" || path.startsWith("/rooms/") && ["create", "join", "sync"].includes(body?.kind);
+      path === "/login" || /^\/rooms\/\d{6}\/notifications$/.test(path) ||
+      path.startsWith("/rooms/") && ["create", "join", "sync"].includes(body?.kind);
     const stream = streams.get(options.stream ?? path);
     if (stream?.connected && body?.kind !== "create") {
       try {return await stream.request(path, body, authenticated ? token : undefined, options.timeout);}
@@ -218,6 +220,8 @@ const RoomAccounts = (() => {
     },
     removeSticker(id) {return call("/stickers/" + id, undefined, true, {method:"DELETE"});},
     async tables() {return (await call("/tables?server=1", undefined, false)).tables;},
+    notificationKey() {return call("/notifications/key", undefined, false);},
+    roomNotifications(room, body) {return call("/rooms/" + room + "/notifications", body, false);},
     async room(room, body, keepalive = false) {
       const path = "/rooms/" + room;
       const authenticated = ["create", "join", "account"].includes(body.kind);

@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "name": "Сорок один",
+  "short_name": "Сорок один",
+  "lang": "ru",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#102c26",
+  "theme_color": "#102c26",
+  "icons": [
+    {"src":"assets/game-icon-192.png","sizes":"192x192","type":"image/png"},
+    {"src":"assets/game-icon-512.png","sizes":"512x512","type":"image/png"}
+  ]
+}

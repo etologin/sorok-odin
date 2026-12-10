@@ -1,0 +1,7 @@
+:root { color-scheme: dark; font-family: system-ui, sans-serif; color: #fff4da; background: #102c26; }
+body { display: grid; min-height: 90svh; place-items: center; margin: 0; padding: 1rem; }
+main { max-width: 26rem; padding: 1.5rem; background: #193b31; border: 1px solid #587065; border-radius: 1rem; }
+h1 { font: bold 1.8rem Georgia, serif; margin: 0; }
+p { line-height: 1.5; }
+a, button { display: inline-block; padding: .75rem 1rem; font: 600 1rem system-ui; text-decoration: none; color: #173329; background: #edcf92; border: 0; border-radius: .5rem; }
+[hidden] { display: none; }

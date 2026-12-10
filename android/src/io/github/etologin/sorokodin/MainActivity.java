@@ -33,6 +33,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final String GAME = "https://etologin.github.io/sorok-odin/";
@@ -51,6 +53,8 @@ public final class MainActivity extends Activity {
     private boolean registered, resumed, loading, loadFailed;
     private int loadFailures;
     private String pageAddress = GAME;
+    private String notificationRoom;
+    private boolean openedPushSetup;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable retryPage = this::retryFailedPage;
     private final Runnable pageDeadline = () -> {
@@ -95,6 +99,7 @@ public final class MainActivity extends Activity {
             });
         }
         setContentView(root);
+        acceptPushIntent(getIntent());
         attachGame(saved);
     }
 
@@ -108,7 +113,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " SorokOdinAndroid/1.3.3 SorokOdinUpdates/1");
+        settings.setUserAgentString(settings.getUserAgentString() + " SorokOdinAndroid/1.4.0 SorokOdinUpdates/1 SorokOdinPush/1");
         gameView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -155,6 +160,14 @@ public final class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri target = request.getUrl();
+                if ("sorok-push".equals(target.getScheme())) {
+                    String current = view.getUrl();
+                    if (request.isForMainFrame() && current != null && isGameAddress(Uri.parse(current))
+                            && "subscribe".equals(target.getHost())) {
+                        startPushSetup(target.getQueryParameter("state"), target.getQueryParameter("key"));
+                    }
+                    return true;
+                }
                 if (UPDATE.equals(target.toString())) {
                     String current = view.getUrl();
                     if (request.isForMainFrame() && request.hasGesture() && current != null && isGameAddress(Uri.parse(current))) {
@@ -203,6 +216,7 @@ public final class MainActivity extends Activity {
                     loadFailures = 0;
                     main.removeCallbacks(pageDeadline);
                     hideOffline();
+                    deliverPushIntent();
                 });
             }
 
@@ -249,6 +263,81 @@ public final class MainActivity extends Activity {
     private static boolean isGameOrigin(Uri address) {
         return "https".equals(address.getScheme()) && "etologin.github.io".equals(address.getHost())
             && (address.getPort() == -1 || address.getPort() == 443);
+    }
+
+    private void startPushSetup(String state, String key) {
+        if (state == null || !state.matches("[0-9a-f-]{36}") || key == null || !key.matches("[A-Za-z0-9_-]{87}")) return;
+        getPreferences(MODE_PRIVATE).edit().putString("pushState", state)
+            .putLong("pushTime", System.currentTimeMillis()).remove("pushResult").apply();
+        Uri url = Uri.parse(GAME + "android-push/").buildUpon().encodedFragment("state=" + state + "&key=" + key).build();
+        try {
+            openedPushSetup = true;
+            startActivity(new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (ActivityNotFoundException error) {
+            openedPushSetup = false;
+            getPreferences(MODE_PRIVATE).edit().putString("pushResult", "{}").apply();
+            deliverPushIntent();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        acceptPushIntent(intent);
+        deliverPushIntent();
+    }
+
+    private void acceptPushIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null
+                || !"sorok41".equals(intent.getData().getScheme())) return;
+        String host = intent.getData().getHost();
+        if ("table".equals(host)) {
+            String room = intent.getStringExtra("room");
+            if (room != null && room.matches("[0-9]{6}")) notificationRoom = room;
+            return;
+        }
+        String state = intent.getStringExtra("state");
+        if (!"push-return".equals(host) || state == null || !state.equals(getPreferences(MODE_PRIVATE).getString("pushState", ""))
+                || getPreferences(MODE_PRIVATE).contains("pushResult")
+                || System.currentTimeMillis() - getPreferences(MODE_PRIVATE).getLong("pushTime", 0) > 600000) return;
+        openedPushSetup = false;
+        JSONObject result = new JSONObject();
+        String json = intent.getStringExtra("subscription");
+        if (json != null && json.length() < 4096) {
+            try {
+                JSONObject subscription = new JSONObject(json);
+                JSONObject keys = subscription.getJSONObject("keys");
+                if (subscription.getString("endpoint").startsWith("https://") && keys.has("auth") && keys.has("p256dh")) {
+                    result.put("subscription", subscription);
+                }
+            } catch (JSONException ignored) {}
+        }
+        getPreferences(MODE_PRIVATE).edit().putString("pushResult", result.toString()).apply();
+        // A recreated activity reads the private pending result only.
+        intent.removeExtra("subscription");
+        intent.removeExtra("state");
+    }
+
+    private void deliverPushIntent() {
+        if (gameView == null || loading || loadFailed || gameView.getUrl() == null || !isGameAddress(Uri.parse(gameView.getUrl()))) return;
+        String state = getPreferences(MODE_PRIVATE).getString("pushState", null);
+        String json = getPreferences(MODE_PRIVATE).getString("pushResult", null);
+        if (state != null && json != null) {
+            gameView.evaluateJavascript("window.AndroidTablePush && AndroidTablePush.complete(" + JSONObject.quote(state)
+                + ",JSON.parse(" + JSONObject.quote(json) + "))", handled -> {
+                    if ("true".equals(handled) && state.equals(getPreferences(MODE_PRIVATE).getString("pushState", null))) {
+                        getPreferences(MODE_PRIVATE).edit().remove("pushState").remove("pushTime").remove("pushResult").apply();
+                    }
+                });
+        }
+        if (notificationRoom != null) {
+            String code = notificationRoom;
+            notificationRoom = null;
+            gameView.evaluateJavascript("window.AndroidTablePush && AndroidTablePush.openRoom(" + JSONObject.quote(code) + ")", handled -> {
+                if ("false".equals(handled)) Toast.makeText(this, "Уведомление со стола " + code + ". У тебя открыт другой стол.", Toast.LENGTH_LONG).show();
+            });
+        }
     }
 
     @Override
@@ -359,6 +448,11 @@ public final class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         gameView.onResume();
+        if (openedPushSetup) {
+            openedPushSetup = false;
+            getPreferences(MODE_PRIVATE).edit().putString("pushResult", "{}").apply();
+        }
+        deliverPushIntent();
         if (connectivity != null) {
             connectivity.registerDefaultNetworkCallback(connection, main);
             registered = true;

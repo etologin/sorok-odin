@@ -1021,6 +1021,10 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .pair-stats th[scope="row"] { color: var(--ink); overflow-wrap: anywhere; }
 .pair-stats :is(th, td):not(:first-child) { text-align: right; white-space: nowrap; }
 .cut-coverage { display: block; margin-top: 4px; font-size: .78rem; font-weight: normal; color: var(--soft); }
+.table-announcement { position: sticky; top: 0; z-index: 5; width: fit-content; max-width: 94%; margin: 4px auto; padding: 7px 14px; border-radius: 9px; background: var(--gold); color: #102c26; text-align: center; }
+#callPlayers { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
+#callPlayers h3, #callPlayers p { margin: 0 0 10px; }
+#announceStatus:empty, #pushStatus:empty { display: none; }
 .stats-picker { display: grid; gap: 6px; color: var(--soft); }
 .stats-picker select { width: 100%; min-height: 44px; background: #102e26; color: var(--ink); border: 1px solid #779386; border-radius: 8px; padding: 8px 12px; }
 .stats-titles { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 14px 0 0; list-style: none; }

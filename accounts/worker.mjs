@@ -3,6 +3,7 @@ import Game from "../game.js";
 import {stickerImage, stickerLibrary} from "./stickers.mjs";
 import {createTournament, listTournamentHistory, listTournamentLeaders, listTournaments, manageTournament, readTournament, settleTournament} from "./tournaments.mjs";
 import {checkpointTtl, roomTtl, serveRoom, validAvatar} from "./rooms.mjs";
+import {deliverTablePush, pushConfiguration, registerTablePush} from "./table-push.mjs";
 
 const encoder = new TextEncoder();
 const loginPattern = /^[a-zа-яё0-9_-]{3,16}$/iu;
@@ -183,7 +184,7 @@ function matchView(match, game, seat, names) {
   return {seat, version:match.version, hostSeat:match.host_seat, players:names, serverTime:Date.now(), state:Game.view(game, seat)};
 }
 
-async function readMatch(db, match, account, body, changed) {
+async function readMatch(db, match, account, body, changed, sendPush) {
   const names = JSON.parse(match.names);
   const index = JSON.parse(match.roster).indexOf(account?.id);
   const seat = index < 0 ? null : index;
@@ -213,6 +214,9 @@ async function readMatch(db, match, account, body, changed) {
   if (await matchUpdate(db, match, updated)) {
     match.version++;
     changed(match.room);
+    if (body.type === "resume" && roomPattern.test(match.room)) {
+      sendPush(match.room,{match:match.id,kind:"resumed",id:crypto.randomUUID(),at:Date.now()},{account:account.id});
+    }
     return matchView(match, updated, seat, names);
   }
   return latestView(db, match.id, seat, names);
@@ -250,9 +254,17 @@ async function updateTable(db, env, request, close) {
   return {ok:true};
 }
 
-async function endpoint(request, env, path, changed, streamRoom) {
+async function endpoint(request, env, path, changed, streamRoom, sendPush) {
   const db = env.DB;
   const {method} = request;
+  if (method === "GET" && path === "/notifications/key") return pushConfiguration(env);
+  const subscription = path.match(/^\/rooms\/(\d{6})\/notifications$/);
+  if (subscription && method === "POST") {
+    const body = await jsonBody(request, 4096);
+    if (typeof body.token !== "string" || !idPattern.test(body.token)) throw new ApiError(403, "Сначала войди за стол.");
+    await rateLimit(env.ROOM_LIMIT, "push:" + (request.headers.get("CF-Connecting-IP") || "unknown"));
+    return registerTablePush(env,subscription[1],await tokenHash(body.token),body,roomTtl);
+  }
   const serverRoom = path.match(/^\/rooms\/(\d{6})$/);
   if (method === "POST" && serverRoom) {
     const body = await jsonBody(request, 8192);
@@ -260,7 +272,7 @@ async function endpoint(request, env, path, changed, streamRoom) {
     const identity = await tokenHash(body.token);
     const account = ["create", "join", "account"].includes(body.kind) ? await authorize(request, db, false) : null;
     if (body.kind === "create" || body.kind === "join") await rateLimit(env.ROOM_LIMIT, "rooms:" + (request.headers.get("CF-Connecting-IP") || "unknown"));
-    return serveRoom(db, serverRoom[1], body, identity, account, () => changed(path));
+    return serveRoom(db, serverRoom[1], body, identity, account, () => changed(path), sendPush);
   }
   if (method === "GET" && path === "/tournaments/leaders") return listTournamentLeaders(db);
   if (method === "GET" && ["/tournaments", "/tournaments/history"].includes(path)) {
@@ -341,7 +353,7 @@ async function endpoint(request, env, path, changed, streamRoom) {
     const account = await authorize(request, db, method !== "GET" || Boolean(seatPath));
     const match = await getMatch(db, id) ?? await restoreMatch(db, id, account, streamRoom);
     if (!match || streamRoom && match.room !== streamRoom) throw new ApiError(404, "Партия не найдена.");
-    if (!seatPath) return readMatch(db, match, account, method === "POST" ? await jsonBody(request) : null, room => changed(path, room));
+    if (!seatPath) return readMatch(db, match, account, method === "POST" ? await jsonBody(request) : null, room => changed(path, room), sendPush);
     const roster = JSON.parse(match.roster);
     if (method !== "POST" || roster[match.host_seat] !== account.id) throw new ApiError(403, "Доступно ведущему.");
     const {ticket} = await jsonBody(request);
@@ -386,9 +398,13 @@ export function gameStreamScope(path) {
   return isRoomPath(scope) || isMatchPath(scope) ? scope : null;
 }
 
-async function apiResponse(request, env, path, changed, headers = {}, streamRoom) {
+async function apiResponse(request, env, path, changed, headers = {}, streamRoom, context) {
   try {
-    const result = await endpoint(request, env, path, changed, streamRoom);
+    const sendPush = (...args) => {
+      const delivery = deliverTablePush(env,...args).catch(() => console.warn("Table notification unavailable"));
+      context?.waitUntil?.(delivery);
+    };
+    const result = await endpoint(request, env, path, changed, streamRoom, sendPush);
     if (!(result instanceof Response)) return Response.json(result, {headers});
     for (const [name, value] of Object.entries(headers)) if (!result.headers.has(name)) result.headers.set(name, value);
     return result;
@@ -443,7 +459,7 @@ export class GameGateway {
       const url = new URL(path, "https://game-gateway.invalid");
       const request = new Request(url, {method, headers, body:body ? Uint8Array.fromBase64(body) : undefined});
       response = await apiResponse(request, this.env, url.pathname,
-        (changed, room) => publishGameChange(this.env.GAME_STREAM, this.state, changed, room));
+        (changed, room) => publishGameChange(this.env.GAME_STREAM, this.state, changed, room), {}, undefined, this.state);
     } catch (error) {
       response = Response.json({error:error instanceof ApiError ? error.message : "Игровой сервер временно недоступен."},
         {status:error instanceof ApiError ? error.status : 503});
@@ -525,7 +541,7 @@ export class GameStream {
       if (ip) headers["CF-Connecting-IP"] = ip;
       const request = new Request("https://game-stream.invalid" + path, body === undefined ? {headers}
         : {method:"POST", headers, body:JSON.stringify(body)});
-      const response = await apiResponse(request, this.env, path, changed => this.notify(changed, socket), {}, room ? scope.slice(7) : undefined);
+      const response = await apiResponse(request, this.env, path, changed => this.notify(changed, socket), {}, room ? scope.slice(7) : undefined, this.state);
       status = response.status;
       payload = await response.json();
     }
@@ -579,6 +595,6 @@ export default {
       const scope = gameStreamScope(path);
       if (scope) return binding.getByName(scope).fetch(request);
     }
-    return apiResponse(request, env, path, (changed, room) => publishGameChange(binding, ctx, changed, room), headers);
+    return apiResponse(request, env, path, (changed, room) => publishGameChange(binding, ctx, changed, room), headers, undefined, ctx);
   }
 };

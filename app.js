@@ -50,6 +50,7 @@
   let publicTable, directoryTimer;
   let tournamentView, tournamentId;
   let serverInfo;
+  let notificationRoom, noticeTimer, announcementTimer, lastAnnouncement, notifyStartAt = 0, sendingCall = false;
   let resultsView, refreshingProfile = false, profileRefreshQueued = false;
   const managesTable = () => serverInfo ? serverInfo.manages : mode === "host";
   const playerName = () => A.profile?.name || nickname || A.profile?.login || "Игрок";
@@ -373,6 +374,12 @@
     <li>Если все выполнили ставки, оставшиеся карты открываются и раздача заканчивается со словом «По домам». Когда оставшиеся взятки уже не меняют победившую пару, партия тоже заканчивается досрочно.</li>
     <li>Пара побеждает, когда у одного 41 очко или больше, а у напарника счёт выше нуля. При одновременной победе сравниваются суммы пар. Если равны, играется ещё одна раздача.</li></ol>`));
   function clean() {
+    clearTimeout(noticeTimer);
+    clearTimeout(announcementTimer);
+    $("tableAnnouncement").hidden = true;
+    notificationRoom = lastAnnouncement = null;
+    notifyStartAt = 0;
+    sendingCall = false;
     trickDisplay.reset();
     if (dialog.open && $("seatPicker")) dialog.close();
     clearTimeout(matchClockTimer);
@@ -457,6 +464,7 @@
         const link = network;
         const current = readSession();
         if (await link.exit(mode === "host") && network === link) {
+          TableNotifications.unbind();
           forgetSavedRoom(current?.room, current?.identity?.token);
           exit();
         }
@@ -895,12 +903,15 @@
       },
       update(message) {
         const previousSeat = seat;
+        const firstSnapshot = !notificationRoom || notificationRoom.code !== code || notificationRoom.identity.token !== identity.token;
         serverInfo = message;
         owner = message.owner === true;
         mode = owner ? "host" : "guest";
         if (!message.rankedId) identity.watch = message.seat === null;
         remember(true);
-        if (message.seat !== null && (message.state || message.rankedId)) keepSavedRoom(code, identity, owner, message.title);
+        notificationRoom = {code, identity, owner};
+        TableNotifications.bind(code, identity.token);
+        if (TableNotifications.status().enabled || message.seat !== null && (message.state || message.rankedId)) keepSavedRoom(code, identity, owner, message.title);
         else if (message.seat !== null) forgetSavedRoom(code, identity.token);
         hostSeat = message.hostSeat;
         if (!message.rankedId || !ranked) seat = message.seat;
@@ -910,6 +921,17 @@
         seating = message.seating;
         revision = message.revision;
         receiveChat(message);
+        notifyStartAt = Math.max(notifyStartAt, message.notifyStartAvailableAt || 0);
+        const announcement = message.announcement;
+        if (!firstSnapshot && announcement?.id && announcement.id !== lastAnnouncement && !document.hidden &&
+            matchTimeNow() - announcement.at < 60000) {
+          const banner = $("tableAnnouncement");
+          banner.textContent = `${announcement.name} зовёт за стол. Игра началась!`;
+          banner.hidden = false;
+          clearTimeout(announcementTimer);
+          announcementTimer = setTimeout(() => {banner.hidden = true;}, 8000);
+        }
+        lastAnnouncement = announcement?.id;
         voiceRoster = message.voice;
         watchers = message.watchers;
         botsEnabled = message.botsEnabled;
@@ -938,6 +960,7 @@
         refreshSeatPicker(chooseOnEntry);
         chooseOnEntry = false;
         updateChat();
+        paintNotificationControls();
       },
       status(message, reconnecting = false) {
         if (message === networkStatus && reconnecting === waitingForState) return;
@@ -955,6 +978,7 @@
       },
       fail(message, closed) {
         if (closed) {
+          if (notificationRoom?.code === code) TableNotifications.unbind();
           forgetSavedRoom(code, identity.token);
           forgetSession();
         }
@@ -1740,9 +1764,65 @@
   function roomButtons() {
     if (!room) return "";
     return button("chat", "Чат", "quiet") + button("watchers", `Зрители · ${watchers.length}`, "quiet")
+      + (network?.cloud ? button("roomAlerts", "Уведомления", "quiet") : "")
       + (managesTable() && !ranked ? button("botsToggle", botsEnabled ? "Боты вкл." : "Боты выкл.", "quiet") : "")
       + (A.enabled ? "" : button("invite", "Пригласить", "quiet"));
   }
+  function openNotificationControls() {
+    showModal(`<h2>Уведомления стола</h2><p>${seat === null ? "Получай сигнал, когда игрок зовёт всех за стол." :
+      "Телефон сообщит, когда сядет четвёртый игрок, закончится перекур или кто-то позовёт за стол."}</p>
+      ${button("pushSwitch", "Включить push", "secondary")}<p id="pushStatus" class="muted" role="status"></p>
+      <section id="callPlayers"><h3>Позвать к игре</h3><p>Сообщение «Игра началась» увидят игроки и зрители этого стола. Тем, кто включил push, оно придёт и в фоне. Отправить его можно раз в минуту.</p>
+      ${button("announceStart", "Сообщить о начале игры", "primary")}<p id="announceStatus" role="status"></p></section>`);
+    on("pushSwitch", () => TableNotifications.toggle());
+    on("announceStart", async () => {
+      if (!notificationRoom || sendingCall || seat === null || notifyStartAt > matchTimeNow()) return;
+      const {code, identity} = notificationRoom;
+      const token = identity.token;
+      sendingCall = true;
+      $("announceStatus").textContent = "Отправляем…";
+      paintNotificationControls();
+      try {
+        const result = await A.room(code, {kind:"notify-start", token});
+        if (notificationRoom?.identity.token !== token || notificationRoom.code !== code) return;
+        notifyStartAt = result.notifyStartAvailableAt || matchTimeNow() + 60000;
+        if ($("announceStatus")) $("announceStatus").textContent = "Сигнал отправлен за стол.";
+      } catch (error) {
+        if (notificationRoom?.identity.token !== token || notificationRoom.code !== code) return;
+        if (error.code === "notify-cooldown") notifyStartAt = error.retryAt || matchTimeNow() + 60000;
+        if ($("announceStatus")) $("announceStatus").textContent = error.message;
+      } finally {
+        if (notificationRoom?.identity.token === token && notificationRoom.code === code) {
+          sendingCall = false;
+          paintNotificationControls();
+        }
+      }
+    });
+    paintNotificationControls();
+  }
+  function paintNotificationControls() {
+    clearTimeout(noticeTimer);
+    const control = $("pushSwitch");
+    if (!dialog.open || !control || !notificationRoom) return;
+    const status = TableNotifications.status();
+    control.disabled = status.busy || !status.available && !status.enabled;
+    control.textContent = status.enabled ? "Выключить push" : "Включить push";
+    control.setAttribute("aria-pressed", String(status.enabled));
+    $("pushStatus").textContent = status.message || "";
+    $("callPlayers").hidden = seat === null;
+    if (seat === null) return;
+    const seconds = Math.max(0, Math.ceil((notifyStartAt - matchTimeNow()) / 1000));
+    $("announceStart").disabled = sendingCall || waitingForState || seconds > 0;
+    $("announceStart").textContent = seconds ? `Можно повторить через ${seconds} с` : "Сообщить о начале игры";
+    if (seconds && !document.hidden) noticeTimer = setTimeout(paintNotificationControls, 1000);
+  }
+  window.addEventListener("table-notifications-changed", () => {
+    if (notificationRoom && TableNotifications.status().enabled) {
+      const {code, identity, owner} = notificationRoom;
+      keepSavedRoom(code, identity, owner, serverInfo?.title);
+    }
+    paintNotificationControls();
+  });
   function voicePanel() {
     return room ? '<div id="voiceControls" class="voice-controls"></div>' : "";
   }
@@ -1861,6 +1941,7 @@
   }
   function wireRoomButtons() {
     on("chat", openChat);
+    on("roomAlerts", openNotificationControls);
     on("invite", invite);
     on("watchers", () => {showModal('<h2>Зрители</h2><div id="watchersList" aria-live="polite"></div>'); paintWatchers();});
     $("botsToggle")?.setAttribute("aria-pressed", String(botsEnabled));
@@ -2395,6 +2476,8 @@
     startServerRoom(previous.room, previous.identity, previous.owner === true, previous.owner === true && previous.ready === false);
   } else if (savedInvitation) {
     reopenTable(savedInvitation);
+  } else if (A.enabled && validCode(invitation) && new URLSearchParams(location.search).get("notice") === "1") {
+    connect(false, true, invitation, true);
   } else if (A.enabled && previous?.mode === "tournament" && A.isStickerId(previous.match) && A.isStickerId(previous.tournament)
       && !validCode(invitation)) {
     enterTournamentGame(previous.tournament, previous.match, previous.watch === true);

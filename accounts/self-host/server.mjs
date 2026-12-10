@@ -37,6 +37,7 @@ function createRateLimiter(limit) {
 }
 
 const env = {DB, GAME_ORIGIN, AUTH_LIMIT:createRateLimiter(12), ROOM_LIMIT:createRateLimiter(20),
+  VAPID_PUBLIC_KEY:process.env.VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY:process.env.VAPID_PRIVATE_KEY,
   GAME_STREAM:{getByName:scope => ({async fetch(_url, options) {
     streams.get(scope)?.stream.notify(options.body);
     return new Response(null, {status:204});
