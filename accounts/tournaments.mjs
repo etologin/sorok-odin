@@ -2,12 +2,19 @@ import Game from "../game.js";
 
 const labels = {semi1:"Полуфинал 1", semi2:"Полуфинал 2", final:"Финал", bronze:"Матч за 3-е место"};
 const placePoints = [200, 100, 50, 25];
+const playerCount = placePoints.length * 2;
 const error = (status, message) => Response.json({error:message}, {status});
 const player = (db, id) => db.prepare("SELECT id, login, display_name AS name FROM accounts WHERE id = ?").bind(id).first();
 const playerName = member => member.name || member.login;
 const lookup = (db, id) => db.prepare("SELECT * FROM tournaments WHERE id = ?").bind(id).first();
-const has = (entry, id) => entry.players.some(member => member.id === id);
-const teamFor = (state, id) => state.teams.find(team => has(team, id));
+const teamFor = (state, id) => state.teams.find(team => team.players.some(member => member.id === id));
+function registrationSlots(state) {
+  if (state.slots) return state.slots;
+  // Keep the confirmed pairs of tournaments created before seat selection.
+  const slots = Array(playerCount).fill(null);
+  state.teams.forEach((team, i) => slots.splice(i * 2, 2, ...team.players));
+  return slots;
+}
 const seriesScore = series => [0, 1].map(team => series.games.filter(game => game.winner === team).length);
 const runnerUp = series => series.teams.find(id => id !== series.winner);
 const historyDate = "COALESCE(json_extract(t.state, '$.finishedAt'), t.created_at)";
@@ -17,12 +24,16 @@ const tournamentScope = `(viewer.account_id IS NULL OR t.owner_id = viewer.accou
   SELECT 1 FROM json_each(t.state, '$.teams') team, json_each(team.value, '$.players') member
   WHERE json_extract(member.value, '$.id') = viewer.account_id
 ) OR (t.phase = 'registration' AND EXISTS (
-  SELECT 1 FROM json_each(t.state, '$.invites') invite, json_each(invite.value, '$.players') member
+  SELECT 1 FROM json_each(t.state, '$.slots') member
   WHERE json_extract(member.value, '$.id') = viewer.account_id
 )))`;
 
 export async function listTournaments(db, current = false, accountId = null) {
-  const {results} = await db.prepare(`SELECT t.id, t.title, t.phase, json_array_length(json_extract(t.state, '$.teams')) AS pairs
+  const {results} = await db.prepare(`SELECT t.id, t.title, t.phase,
+    json_array_length(t.state, '$.teams') AS pairs,
+    CASE WHEN json_type(t.state, '$.slots') = 'array'
+      THEN (SELECT count(*) FROM json_each(t.state, '$.slots') s WHERE s.type = 'object')
+      ELSE json_array_length(t.state, '$.teams') * 2 END AS participants
     FROM tournaments t ${tournamentViewer}
     WHERE t.phase <> 'cancelled' AND (? = 0 OR t.phase <> 'finished') AND ${tournamentScope}
     ORDER BY t.created_at DESC LIMIT 30`).bind(accountId, Number(current)).all();
@@ -71,12 +82,13 @@ export async function listTournamentHistory(db, after = null, accountId = null) 
 
 export async function createTournament(db, account, body) {
   const title = typeof body.title === "string" ? body.title.trim().replace(/\s+/g, " ") : "";
-  const {semi, final} = body;
+  const {semi, final, pairing = "manual"} = body;
   if (!title || title.length > 45 || ![3, 5].includes(semi) || ![3, 5].includes(final)) {
     return error(400, "Введи название и выбери Bo3 или Bo5 для каждого этапа.");
   }
+  if (pairing !== "manual" && pairing !== "random") return error(400, "Выбери способ формирования пар.");
   const id = body.id ?? crypto.randomUUID();
-  const state = {formats:{semi, final}, teams:[], invites:[], series:[], champion:null};
+  const state = {formats:{semi, final}, pairing, slots:Array(playerCount).fill(null), teams:[], series:[], champion:null};
   const result = await db.prepare(`INSERT INTO tournaments (id, owner_id, title, phase, state, created_at)
     VALUES (?, ?, ?, 'registration', ?, ?) ON CONFLICT(id) DO NOTHING`)
     .bind(id, account.id, title, JSON.stringify(state), Date.now()).run();
@@ -157,14 +169,13 @@ async function settle(db, row, state) {
 
 function view(row, state, account) {
   const id = account?.id;
-  const mine = teamFor(state, id);
+  const slots = row.phase === "registration" ? registrationSlots(state) : [];
   return {id:row.id, title:row.title, phase:row.phase, formats:state.formats, champion:state.champion, placements:state.placements ?? [],
-    organizer:row.owner_id === id, myTeam:mine?.id ?? null,
+    organizer:row.owner_id === id, myTeam:teamFor(state, id)?.id ?? null,
+    pairing:state.pairing ?? "manual", slots:slots.map(member => member ? playerName(member) : null),
+    mySeat:slots.findIndex(member => member && member.id === id),
     teams:state.teams.map(team => ({id:team.id, players:team.players.map(playerName)})),
-    invites:state.invites.filter(invite => has(invite, id)).map(invite => ({
-      id:invite.id, incoming:invite.players[1].id === id,
-      partner:invite.players.find(member => member.id !== id).login
-    })),
+    invites:[],
     series:state.series.map(series => ({...series, label:labels[series.key], score:seriesScore(series)}))};
 }
 
@@ -186,44 +197,43 @@ export async function manageTournament(db, id, account, body) {
   if (!row) return error(404, "Турнир не найден.");
   if (row.phase !== "registration") return error(409, "Регистрация уже завершена.");
   const state = JSON.parse(row.state);
-  const mine = teamFor(state, account.id);
+  const slots = registrationSlots(state);
+  const mine = slots.findIndex(member => member?.id === account.id);
+  const random = state.pairing === "random";
   const seeded = [];
   let phase = row.phase;
-  if (body.type === "invite") {
-    if (mine || state.teams.length >= 4 || state.invites.length >= 20) return error(409, "Приглашение сейчас недоступно.");
-    const login = typeof body.partner === "string" ? body.partner.trim().normalize("NFC").toLowerCase() : "";
-    if (!login || login.length > 16) return error(400, "Введи логин напарника.");
-    const partner = await db.prepare("SELECT id, login, display_name AS name FROM accounts WHERE login_key = ?").bind(login).first();
-    if (!partner || partner.id === account.id) return error(404, "Напарник с таким логином не найден.");
-    if (teamFor(state, partner.id)) return error(409, "Этот игрок уже в паре.");
-    if (state.invites.some(invite => invite.players[0].id === account.id)) return error(409, "Сначала отмени своё приглашение.");
-    const me = await player(db, account.id);
-    state.invites.push({id:crypto.randomUUID(), players:[me, partner]});
-  } else if (body.type === "accept" || body.type === "decline") {
-    const invite = state.invites.find(item => item.id === body.invite && has(item, account.id));
-    if (!invite) return error(404, "Приглашение не найдено.");
-    if (body.type === "accept") {
-      if (invite.players[1].id !== account.id) return error(403, "Приглашение подтверждает напарник.");
-      if (state.teams.length >= 4 || invite.players.some(member => teamFor(state, member.id))) {
-        return error(409, "Эту пару уже нельзя зарегистрировать.");
-      }
-      state.teams.push(invite);
-      state.invites = state.invites.filter(other => !invite.players.some(member => has(other, member.id)));
-    } else state.invites = state.invites.filter(item => item.id !== invite.id);
+  if (body.type === "join") {
+    if (random && mine >= 0) return view(row, state, account);
+    const target = random ? slots.indexOf(null) : body.seat;
+    if (!random && (!Number.isInteger(target) || target < 0 || target >= playerCount)) {
+      return error(400, "Выбери место в паре.");
+    }
+    if (target < 0) return error(409, "В турнире уже восемь участников.");
+    if (target === mine) return view(row, state, account);
+    if (slots[target]) return error(409, "Это место уже занято.");
+    const member = mine >= 0 ? slots[mine] : await player(db, account.id);
+    if (mine >= 0) slots[mine] = null;
+    slots[target] = member;
   } else if (body.type === "leave") {
-    if (!mine) return error(409, "Ты ещё не в паре.");
-    state.teams = state.teams.filter(team => team.id !== mine.id);
+    if (mine < 0) return view(row, state, account);
+    slots[mine] = null;
   } else if (body.type === "start" || body.type === "cancel") {
     if (account.id !== row.owner_id) return error(403, "Доступно организатору.");
     if (body.type === "start") {
-      if (state.teams.length !== 4) return error(409, "Для старта нужны четыре пары.");
+      if (slots.some(member => !member)) return error(409, "Для старта нужны восемь участников.");
+      const lineup = random ? Game.shuffle(slots) : slots;
+      state.teams = placePoints.map((_, i) => ({id:crypto.randomUUID(), players:lineup.slice(i * 2, i * 2 + 2)}));
       const teams = Game.shuffle(state.teams).map(team => team.id);
       addSeries(state, "semi1", teams.slice(0, 2), seeded);
       addSeries(state, "semi2", teams.slice(2), seeded);
       phase = "active";
     } else phase = "cancelled";
-    state.invites = [];
   } else return error(400, "Действие недоступно.");
+  if (phase === "registration") {
+    state.slots = slots;
+    state.teams = [];
+  } else delete state.slots;
+  delete state.invites;
   if (!await persist(db, row, state, phase, seeded)) return error(409, "Состав изменился. Обнови турнир и повтори.");
   return view({...row, phase}, state, account);
 }

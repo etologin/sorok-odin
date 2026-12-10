@@ -42,7 +42,7 @@ const TournamentUI = (() => {
         const canPlay = pair.teams.includes(event.myTeam);
         return `<article class="tournament-series"><h3>${pair.label} <small>Bo${pair.bestOf}</small></h3>
           <ul class="members">${pair.teams.map((id,i) => `<li${pair.winner === id ? ' class="tournament-winner"' : ""}>
-            <span>${escape(names(id))}</span><strong>${pair.score[i]}</strong></li>`).join("")}</ul>
+            <span>${escape(names(id))}${id === event.myTeam ? ' <small>· твоя пара</small>' : ""}</span><strong>${pair.score[i]}</strong></li>`).join("")}</ul>
           ${pair.winner ? `<details><summary>Победители партий</summary><ol>${pair.games.map(game =>
               `<li>${escape(names(pair.teams[game.winner]))}</li>`).join("")}</ol></details>`
             : `<div class="actions"><small>Партия ${pair.games.length}</small>
@@ -54,26 +54,26 @@ const TournamentUI = (() => {
     }
 
     function registration(event) {
-      const pending = event.invites.some(invite => !invite.incoming);
-      const invites = event.invites.map(invite => `<li>
-        <span>${invite.incoming ? "Приглашение от" : "Приглашение для"} <strong>${escape(invite.partner)}</strong></span>
-        <div class="actions">${invite.incoming ? `<button type="button" class="primary" data-tour="accept" data-invite="${invite.id}">Принять</button>` : ""}
-        <button type="button" class="quiet" data-tour="decline" data-invite="${invite.id}">${invite.incoming ? "Отклонить" : "Отменить"}</button></div>
-      </li>`).join("");
-      const pairs = event.teams.map(team => `<li>${escape(team.players.join(" и "))}${team.id === event.myTeam ? " · ваша пара" : ""}</li>`).join("");
-      return `<div class="tournament-grid">
-        <article class="tournament-series"><h3>Пары <small>${event.teams.length}/4</small></h3>
-          ${pairs ? `<ul class="members">${pairs}</ul>` : '<p class="muted">Пока нет зарегистрированных пар.</p>'}</article>
-        <article class="tournament-series"><h3>Участие</h3>
-          ${invites ? `<ul class="members">${invites}</ul>` : ""}
-          ${!A.signedIn ? '<button type="button" class="secondary" data-tour="sign-in">Войти в аккаунт</button>'
-            : event.myTeam ? '<button type="button" class="quiet" data-tour="leave">Выйти из пары</button>'
-            : pending || event.teams.length === 4 ? "" : `<form data-form="invite" class="tournament-form">
-              <label>Логин напарника<input name="partner" required maxlength="16" autocomplete="off" autocapitalize="none"></label>
-              <button class="secondary">Пригласить</button></form>`}</article>
-        ${event.organizer ? `<div class="actions"><button class="primary" type="button" data-tour="start" ${event.teams.length === 4 ? "" : "disabled"}>Начать турнир</button>
-          <button class="quiet" type="button" data-tour="cancel">Отменить турнир</button></div>` : ""}
-      </div>`;
+      const random = event.pairing === "random";
+      const count = event.slots.filter(name => name !== null).length;
+      const full = count === event.slots.length;
+      const signedIn = A.signedIn;
+      const slot = (name, i) => name !== null ? `<li>${escape(name)}${i === event.mySeat ? " · ты" : ""}</li>`
+        : `<li><span class="muted">Свободно</span>${signedIn ? `<button type="button" class="quiet" data-tour="join" data-seat="${i}"
+          aria-label="Занять место ${i % 2 + 1} в паре ${Math.floor(i / 2) + 1}">Занять</button>` : ""}</li>`;
+      const roster = random
+        ? `<article class="tournament-series"><h3>Участники <small>${count}/8</small></h3>
+          ${count ? `<ul class="members">${event.slots.map((name, i) => name === null ? "" : slot(name, i)).join("")}</ul>` : '<p class="muted">Пока никто не записался.</p>'}</article>`
+        : `<div class="tournament-grid">${Array.from({length:event.slots.length / 2}, (_, i) =>
+          `<article class="tournament-series"><h3>Пара ${i + 1}</h3><ul class="members">${slot(event.slots[i * 2], i * 2)}${slot(event.slots[i * 2 + 1], i * 2 + 1)}</ul></article>`).join("")}</div>`;
+      const participation = !signedIn ? '<button type="button" class="secondary" data-tour="sign-in">Войти в аккаунт</button>'
+        : event.mySeat >= 0 ? '<button type="button" class="quiet" data-tour="leave">Выйти из регистрации</button>'
+        : random && !full ? '<button type="button" class="secondary" data-tour="join">Записаться</button>' : "";
+      return `<p class="muted">${random ? "При старте из восьми участников случайно соберутся четыре пары на весь турнир."
+        : "Выбери свободное место в нужной паре. Место можно сменить до старта."}</p>
+        ${roster}<div class="actions">${participation}
+        ${event.organizer ? `<button class="primary" type="button" data-tour="start" ${full ? "" : "disabled"}>Начать турнир</button>
+          <button class="quiet" type="button" data-tour="cancel">Отменить турнир</button>` : ""}</div>`;
     }
 
     function archive(page) {
@@ -117,11 +117,13 @@ const TournamentUI = (() => {
       } else {
         body.innerHTML = `<div class="tournament-grid"><div class="tournament-series"><h3>${mine ? "Мои турниры" : "Список"}</h3>
           ${data.length ? `<ul class="members tournament-list">${data.map(event => `<li><div>
-              <strong>${escape(event.title)}</strong><small>${phases[event.phase]} · ${event.pairs}/4 пар</small></div>
+              <strong>${escape(event.title)}</strong><small>${phases[event.phase]} · ${event.participants}/8 игроков</small></div>
               <button class="quiet" type="button" data-open="${event.id}">Открыть</button></li>`).join("")}</ul>`
             : `<p class="muted">${mine ? "У тебя пока нет текущих турниров." : "Пока нет турниров."}</p>`}</div>
           <div class="tournament-series"><h3>Новый турнир</h3>${A.signedIn ?
             `<form data-form="create" class="tournament-form"><label>Название<input name="title" required maxlength="45"></label>
+              <label>Напарники<select name="pairing"><option value="manual">Выбор места в паре</option>
+                <option value="random">Случайные пары</option></select></label>
               ${chooseFormat("semi", "Полуфиналы")}${chooseFormat("final", "Финал")}<button class="primary">Создать турнир</button></form>`
             : '<button type="button" class="secondary" data-tour="sign-in">Войти в аккаунт</button>'}</div></div>`;
         const final = body.querySelector('select[name="final"]');
@@ -236,14 +238,14 @@ const TournamentUI = (() => {
       else if (control.dataset.match) enter(id, control.dataset.match, control.dataset.watch === "true");
       else if (action === "cancel") {
         if (window.confirm("Отменить регистрацию и закрыть турнир?")) change({type:action});
-      } else if (action) change({type:action, invite:control.dataset.invite});
+      } else if (action === "join" && control.dataset.seat !== undefined) change({type:action, seat:Number(control.dataset.seat)});
+      else if (action) change({type:action});
     };
     body.onsubmit = event => {
       const form = event.target;
       event.preventDefault();
       const fields = new FormData(form);
-      if (form.dataset.form === "invite") change({type:"invite", partner:fields.get("partner")});
-      else change({title:fields.get("title"), semi:Number(fields.get("semi")), final:Number(fields.get("final"))});
+      change({title:fields.get("title"), pairing:fields.get("pairing"), semi:Number(fields.get("semi")), final:Number(fields.get("final"))});
     };
     navigate(id);
     const timer = setInterval(() => {if (!document.hidden) refresh();}, 4500);
