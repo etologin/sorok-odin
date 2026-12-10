@@ -1,4 +1,5 @@
 import {playerStatistics} from "./statistics.mjs";
+import {personalMatchHistory} from "./match-history.mjs";
 import Game from "../game.js";
 import {stickerImage, stickerLibrary} from "./stickers.mjs";
 import {createTournament, listTournamentHistory, listTournamentLeaders, listTournaments, manageTournament, readTournament, settleTournament} from "./tournaments.mjs";
@@ -366,6 +367,9 @@ async function endpoint(request, env, path, changed, streamRoom, sendPush) {
     return {seat:roster.indexOf(player?.id)};
   }
   const account = await authorize(request, db);
+  if (method === "GET" && path === "/me/matches") {
+    return personalMatchHistory(db, account.id, new URL(request.url).searchParams.get("after"));
+  }
   if (method === "GET" && path === "/me") return {profile:await profile(db, account.id)};
   if (method === "POST" && path === "/me") {
     await rateLimit(env.ROOM_LIMIT, "profile:" + account.id);

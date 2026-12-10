@@ -119,6 +119,16 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
 .account-stats dd { margin: 4px 0 0; font-size: 20px; font-weight: bold; }
 .account-player { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
 .account-player h2 { margin: 0; }
+.match-history-title { margin:14px 0; }
+.match-history { display:grid; gap:10px; padding:0; list-style:none; }
+.match-history .match-history-item { display:grid; gap:8px; margin:0; padding:12px; border:1px solid var(--line); border-radius:10px; background:#102e26; overflow-wrap:anywhere; }
+.history-heading { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px 10px; align-items:baseline; }
+.history-heading time, .history-heading small, .match-history dt { color:var(--soft); font-size:13px; }
+.match-history dl { display:grid; gap:6px; margin:0; }
+.match-history dd { margin:0; }
+.history-winners { margin-left:4px; color:var(--gold); }
+.history-rating { color:var(--soft); font-size:14px; font-variant-numeric:tabular-nums; }
+#historyStatus:empty { display:none; }
 #tableIdentity { display: grid; gap: 12px; }
 #tableIdentity > button { justify-self: start; }
 .my-rating { color: var(--gold); }

@@ -114,6 +114,56 @@
         <td>${esc(player.name || player.login)}</td><td>${player.rating}</td><td>${player.wins}</td></tr>`).join("")}</tbody></table>`;
     });
   }
+  function openMatchHistory() {
+    showModal(`<button id="historyBack" class="quiet" type="button">← В аккаунт</button>
+      <h2 class="match-history-title">Мои рейтинговые партии</h2>
+      <ol id="matchHistory" class="match-history"></ol>
+      <p id="historyStatus" class="notice" role="status"></p>
+      <button id="moreMatches" class="secondary" type="button" hidden>Показать ещё</button>`);
+    const list = $("matchHistory"), status = $("historyStatus"), more = $("moreMatches");
+    const login = A.profile.login;
+    const clock = new Intl.DateTimeFormat("ru-RU", {dateStyle:"medium", timeStyle:"short"});
+    const day = new Intl.DateTimeFormat("ru-RU", {dateStyle:"medium", timeZone:"UTC"});
+    let after = null;
+    on("historyBack", () => openAccount());
+    function row(match) {
+      const fullTime = Number.isFinite(match.playedAt);
+      const date = fullTime ? new Date(match.playedAt) : new Date(match.playedOn + "T00:00:00Z");
+      const when = Number.isFinite(date.getTime())
+        ? `<time datetime="${fullTime ? date.toISOString() : date.toISOString().slice(0,10)}">${(fullTime ? clock : day).format(date)}</time>`
+        : '<small>Дата не сохранена</small>';
+      const rating = Number.isFinite(match.delta)
+        ? `<span>Рейтинг <strong class="rating-change" data-direction="${Math.sign(match.delta)}">${signedRating(match.delta)}</strong></span>`
+        : '<small>Изменение рейтинга не сохранено</small>';
+      const winners = '<span class="history-winners">Победители</span>';
+      return `<li class="match-history-item"><div class="history-heading"><strong class="match-outcome">${match.won ? "Победа" : "Поражение"}</strong>${when}</div>
+        <dl><div><dt>Твоя пара ${match.won ? winners : ""}</dt><dd>Ты и ${esc(match.partner)}</dd></div>
+        <div><dt>Соперники ${match.won ? "" : winners}</dt><dd>${match.opponents.map(esc).join(" и ")}</dd></div></dl>
+        <div class="history-rating">${rating}</div></li>`;
+    }
+    const visible = () => list.isConnected && dialog.open && A.profile?.login === login;
+    async function load() {
+      if (more.disabled) return;
+      more.disabled = true;
+      status.textContent = "Загружаем партии…";
+      try {
+        const page = await A.matchHistory(after);
+        if (!visible()) return;
+        list.insertAdjacentHTML("beforeend", page.matches.map(row).join(""));
+        after = page.next;
+        more.hidden = !after;
+        more.textContent = "Показать ещё";
+        status.textContent = list.childElementCount ? "" : "У тебя пока нет завершённых рейтинговых партий.";
+      } catch (error) {
+        if (!visible()) return;
+        status.textContent = error.message;
+        more.textContent = "Повторить";
+        more.hidden = false;
+      } finally {more.disabled = false;}
+    }
+    more.onclick = load;
+    load();
+  }
   function openStatistics() {
     showModal(`<h2>Статистика игроков</h2><div class="stats-nav" role="group" aria-label="Вид статистики">
       <button id="showPlayers" class="secondary" aria-pressed="true">Игроки</button>
@@ -253,12 +303,14 @@
         <small>Логин · ${esc(profile.login)}</small></div></div><dl id="accountResults" class="account-stats">${accountResults(profile)}</dl>
         <div class="actions">${button("profileSettings", "Изменить имя и аватарку", "secondary")}
           ${button("profileLeaders", "Рейтинг игроков", "secondary")}
+          ${button("profileMatches", "История партий", "secondary")}
           ${button("profileStatistics", "Статистика игроков", "secondary")}
           ${button("profileStickers", "Мой набор стикеров", "secondary")}
           ${button("refreshProfileStats", "Обновить", "quiet")}
           ${playing ? "" : button("signOut", "Выйти из аккаунта", "quiet")}</div><p class="notice" id="accountError" role="status">${esc(notice)}</p>`);
       on("profileSettings", openProfileSettings);
       on("profileLeaders", () => openLeaders());
+      on("profileMatches", openMatchHistory);
       on("profileStatistics", openStatistics);
       on("profileStickers", () => openStickers("personal"));
       on("refreshProfileStats", refreshAccountOverview);
