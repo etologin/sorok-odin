@@ -600,7 +600,7 @@ test("statistics use minimum samples, a player's own trump comparison, and a uni
 test("percentage titles use exact rates starting with the tenth finished ranked game", async () => {
   const {playerStatistics} = await import("../accounts/statistics.mjs");
   const data = (login, cuts, cut_chances, games, wins, met_bid) => ({login, cuts, cut_chances, games, wins,
-    losses:games-wins, rounds:30, met_bid});
+    title_cut_games:games, title_cuts:cuts, title_cut_chances:cut_chances, losses:games-wins, rounds:30, met_bid});
   const results = [data("leader", 20, 50, 10, 6, 20), data("more cuts", 22, 70, 12, 5, 22),
     data("nine wins", 8, 8, 9, 9, 30), data("nine losses", 0, 8, 9, 0, 0)];
   const read = () => playerStatistics({prepare:() => ({all:() => ({results})})});
@@ -608,11 +608,79 @@ test("percentage titles use exact rates starting with the tenth finished ranked 
   assert.equal(rules.percentGames,10);
   assert.equal(players[0].cutRate, .4);
   assert.deepEqual(players.map(player => player.titles), [["cuts","champion"],["loser","jeweler"],[],[]]);
+  results[0].title_cut_games = 9;
+  assert.deepEqual((await read()).players.filter(p => p.titles.includes("cuts")).map(p => p.login), ["more cuts"]);
+  results[1].title_cut_chances = 0;
+  assert.equal((await read()).players.some(p => p.titles.includes("cuts")), false);
+  results[1].title_cut_chances = 70;
+  results[0].title_cut_games = 10;
   results.push(data("tie", 8, 20, 10, 5, 19));
   assert.equal((await read()).players.some(player => player.titles.includes("cuts")), false);
   results[2] = data("ten wins", 8, 8, 10, 10, 30);
   results[3] = data("ten losses", 0, 8, 10, 0, 0);
   assert.deepEqual((await read()).players.map(player => player.titles), [[],[],["cuts","champion","jeweler"],["loser"],[]]);
+});
+
+test("cut title progress and percentage use only fully tracked, settled ranked games", async t => {
+  const {playerStatistics} = await import("../accounts/statistics.mjs");
+  const database = roomDatabase(), {db} = database;
+  t.after(() => database.close());
+  const roster = ["a","b","c","d"];
+  const account = db.prepare("INSERT INTO accounts (id,login,login_key,salt,password_hash) VALUES (?,?,?,'','')");
+  for (const id of roster) account.run(id,id,id);
+  const insert = db.prepare("INSERT INTO ranked_matches (id,room,host_seat,roster,names,game) VALUES (?,?,0,?,?,?)");
+  const finish = db.prepare("UPDATE ranked_matches SET winner=0 WHERE id=?");
+  function match(id, history, {room = "112233", finished = true} = {}) {
+    const game = {dealer:0, number:history.at(-1).number, history, phase:finished ? "over" : "result"};
+    insert.run(id,room,JSON.stringify(roster),JSON.stringify(roster),JSON.stringify(game));
+    if (finished) finish.run(id);
+  }
+  const hand = (number, cuts, cutChances) => ({number,bids:[3,3,3,3],tricks:[4,4,3,2],cuts,cutChances});
+  const shared = [hand(1,[1,1,0,0],[1,2,1,1])];
+  const excluded = hand(1,[12,0,0,0],[12,12,1,1]);
+  for (let i = 1; i <= 9; i++) match("game-" + i, shared);
+  match("in-progress",[excluded],{finished:false});
+  match("tournament",[excluded],{room:crypto.randomUUID()});
+  match("partial",[excluded,hand(3)]);
+  // Two rows exist for a two-hand game, but the second recorded number does not match the played hand.
+  db.prepare("INSERT INTO ranked_round_cuts (match_id,round_number,cuts,chances) VALUES ('partial',2,?,?)")
+    .run(JSON.stringify(excluded.cuts),JSON.stringify(excluded.cutChances));
+  db.exec(`INSERT INTO rating_corrections (id,played_on,winner_a,winner_b,loser_a,loser_b)
+    VALUES ('missing-history','2026-12-10','a','c','b','d')`);
+
+  const read = async () => {
+    const stats = await playerStatistics({prepare:sql => ({all:() => ({results:db.prepare(sql).all()})})});
+    return Object.fromEntries(stats.players.map(player => [player.login, player]));
+  };
+  let players = await read();
+  assert.equal(players.a.games,11);
+  assert.equal(players.a.titleCutGames,9);
+  assert.equal(players.a.titleCutRate,1);
+  assert.deepEqual(Object.values(players).filter(p => p.titles.includes("cuts")),[]);
+
+  // Game ten has two played hands. Deal number two was passed and redealt without any cards being played.
+  const tenth = [hand(1,[0,4,0,0],[10,8,1,1]), hand(3,[0,6,0,0],[10,10,1,1])];
+  match("game-10",tenth);
+  async function checkWinner() {
+    players = await read();
+    assert.deepEqual([players.a.titleCutGames,players.a.titleCuts,players.a.titleCutChances,players.a.titleCutRate],
+      [10,9,29,9/29]);
+    assert.deepEqual([players.b.titleCutGames,players.b.titleCuts,players.b.titleCutChances,players.b.titleCutRate],
+      [10,19,36,19/36]);
+    assert.ok(players.a.cutRate > players.b.cutRate);
+    assert.deepEqual(Object.keys(players).filter(id => players[id].titles.includes("cuts")),["b"]);
+  }
+  await checkWinner();
+  db.exec("DELETE FROM ranked_matches WHERE id='game-10'");
+  await checkWinner(); // Final checkpoint.
+  match("game-10",tenth);
+  await checkWinner(); // Restoring and settling again cannot count twice.
+  db.exec("DELETE FROM ranked_matches WHERE id='game-10'; DELETE FROM ranked_match_checkpoints WHERE id='game-10'");
+  await checkWinner(); // Settled roster, per-player played-round totals and recorded cuts survive expiry.
+  db.exec("DELETE FROM player_match_stats WHERE match_id='game-10'");
+  players = await read();
+  assert.equal(players.a.titleCutGames,9); // A receipt and some cut rows alone cannot establish completeness.
+  assert.equal(players.b.titles.includes("cuts"),false);
 });
 
 test("large bid titles count completed contracts and use the first completion across matches", async () => {

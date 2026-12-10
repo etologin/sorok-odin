@@ -181,7 +181,7 @@
             <li><strong>${titles.rat}</strong> в среднем берёт минимум на ${format(rules.ratGap)} взятку больше своей ставки.</li>
             <li><strong>${titles.sniper}</strong> при чужом козыре ставит в среднем минимум на ${format(rules.sniperGap)} выше, чем при своём. Нужно хотя бы по ${rules.minimumTrumpRounds} раздачи со своим и чужим козырем.</li>
             <li><strong>${titles.curry}</strong> держит самую высокую среднюю ставку среди игроков с достаточным числом раздач. При равенстве звание ждёт единоличного лидера.</li>
-            <li><strong>${titles.cuts}</strong> держит самый высокий процент срезов. Срез — это ход, которым ты перебил ведущую карту соперника старшей картой той же масти или козырем. В знаменателе — все твои ходы при лидирующем сопернике, даже когда перебить было нечем. Учитываются раздачи с записью срезов за рейтинговыми и турнирными столами, в том числе в ещё идущих партиях.</li>
+            <li>Для звания <strong>${titles.cuts}</strong> нужны ${rules.percentGames} завершённых рейтинговых партий с записью срезов в каждой сыгранной раздаче. Звание получает игрок с самым высоким процентом срезов по этим партиям. Один срез — это ход, которым ты перебил ведущую карту соперника. Процент равен числу срезов, делённому на число твоих ходов при лидирующем сопернике.</li>
             <li><strong>${titles.champion}</strong> и <strong>${titles.loser}</strong> получают лидеры по проценту побед и поражений соответственно.</li>
             <li><strong>${titles.gambler}</strong> выполнил больше всех ставок от 7 взяток.</li>
             <li><strong>${titles.veteran}</strong> сыграл больше всех раздач в рейтинговых играх.</li>
@@ -200,8 +200,10 @@
             ${item("Средние взятки", format(player.tricks))}
             ${item("Выполнение ставки", rate(player.metBid))}
             ${item("Раздачи", points.format(player.rounds))}
-            ${item("Срезы", `${Number.isFinite(player.cutRate) ? `${cutPercent.format(player.cutRate)} · ${points.format(player.cuts)} из ${points.format(player.cutChances)}` : "—"}
+            ${item("Срезы по всем записям", `${Number.isFinite(player.cutRate) ? `${cutPercent.format(player.cutRate)} · ${points.format(player.cuts)} из ${points.format(player.cutChances)}` : "—"}
               <small class="cut-coverage">Раздач с записью — ${points.format(player.cutRounds ?? 0)}${player.rounds >= player.cutRounds ? ` из ${points.format(player.rounds)}` : ""}${Number.isInteger(player.cutGames) ? `<br>Партий с записью — ${points.format(player.cutGames)}` : ""}</small>`)}
+            ${Number.isInteger(player.titleCutGames) ? item("Срезы для звания", `${Number.isFinite(player.titleCutRate) ? `${rate(player.titleCutRate)} · ${points.format(player.titleCuts)} из ${points.format(player.titleCutChances)}` : "—"}
+              <small class="cut-coverage">Полных рейтинговых партий — ${points.format(player.titleCutGames)}${player.titleCutGames < rules.percentGames ? ` из ${rules.percentGames} для допуска` : ""}</small>`) : ""}
             ${item("Рейтинговые игры", points.format(player.games ?? 0))}
             ${item("Победы", rate(player.winRate))}
             ${item("Поражения", rate(player.lossRate))}

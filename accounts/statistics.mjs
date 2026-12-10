@@ -27,15 +27,47 @@ async function rankedPairStatistics(db) {
 }
 
 export async function playerStatistics(db) {
-  const {results} = await db.prepare(`WITH cut_totals AS (
-    SELECT member.value AS account_id, count(*) AS cut_rounds, count(DISTINCT r.match_id) AS cut_games,
-      sum(json_extract(r.cuts, '$[' || member.key || ']')) AS cuts,
-      sum(json_extract(r.chances, '$[' || member.key || ']')) AS cut_chances
+  const {results} = await db.prepare(`WITH settled_games AS (
+    SELECT receipt.result_id AS id, receipt.roster, recorded.rounds,
+      CASE WHEN m.winner = receipt.winner THEN m.game WHEN cp.winner = receipt.winner THEN cp.game END AS final_game,
+      m.id IS NULL AND cp.id IS NULL AS archived
+    FROM rating_results AS receipt JOIN (
+      SELECT match_id, count(*) AS rounds FROM ranked_round_cuts GROUP BY match_id
+    ) AS recorded ON recorded.match_id = receipt.result_id
+    LEFT JOIN ranked_matches AS m ON m.id = receipt.result_id
+    LEFT JOIN ranked_match_checkpoints AS cp ON cp.id = receipt.result_id AND m.winner IS NOT receipt.winner
+    WHERE receipt.source = 'match' AND receipt.points IS NOT NULL
+  ), full_games AS MATERIALIZED (
+    SELECT g.id, g.roster FROM settled_games AS g
+    WHERE CASE WHEN g.final_game IS NOT NULL THEN
+      -- Unplayed redeals skip deal numbers. Compare the actual set of scored hands.
+      g.rounds = json_array_length(g.final_game, '$.history') AND g.rounds = (
+        SELECT count(DISTINCT tracked.round_number) FROM json_each(g.final_game, '$.history') AS hand
+        JOIN ranked_round_cuts AS tracked ON tracked.match_id = g.id
+          AND tracked.round_number = json_extract(hand.value, '$.number')
+        WHERE json_type(hand.value, '$.number') = 'integer'
+      )
+    WHEN g.archived THEN
+      -- Both archives derive from the same append-only history; cut rows are unique per scored hand.
+      4 = (SELECT count(*) FROM player_match_stats AS summary JOIN json_each(g.roster) AS seat ON seat.value = summary.account_id
+        WHERE summary.match_id = g.id AND summary.rounds = g.rounds)
+    END
+  ), cut_samples AS (
+    SELECT member.value AS account_id, r.match_id, full_games.id AS title_game,
+      json_extract(r.cuts, '$[' || member.key || ']') AS cuts,
+      json_extract(r.chances, '$[' || member.key || ']') AS chances
     FROM ranked_round_cuts AS r LEFT JOIN ranked_matches AS m ON m.id = r.match_id
     LEFT JOIN ranked_match_checkpoints AS cp ON m.id IS NULL AND cp.id = r.match_id
     LEFT JOIN rating_results AS receipt ON m.id IS NULL AND cp.id IS NULL
       AND receipt.source = 'match' AND receipt.result_id = r.match_id
-    CROSS JOIN json_each(coalesce(m.roster, cp.roster, receipt.roster)) AS member GROUP BY member.value
+    LEFT JOIN full_games ON full_games.id = r.match_id
+    CROSS JOIN json_each(coalesce(full_games.roster, m.roster, cp.roster, receipt.roster)) AS member
+  ), cut_totals AS (
+    SELECT account_id, count(*) AS cut_rounds, count(DISTINCT match_id) AS cut_games,
+      sum(cuts) AS cuts, sum(chances) AS cut_chances, count(DISTINCT title_game) AS title_cut_games,
+      sum(cuts) FILTER (WHERE title_game IS NOT NULL) AS title_cuts,
+      sum(chances) FILTER (WHERE title_game IS NOT NULL) AS title_cut_chances
+    FROM cut_samples GROUP BY account_id
   ), ordered_bids AS (
     SELECT account_id, bid, row_number() OVER (PARTITION BY bid ORDER BY achieved_at, rowid) AS sequence
     FROM ranked_bid_achievements
@@ -54,6 +86,8 @@ export async function playerStatistics(db) {
     sum(CASE WHEN m.room GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]' THEN s.rounds ELSE 0 END) AS ranked_rounds,
     coalesce(c.cut_rounds, 0) AS cut_rounds, coalesce(c.cut_games, 0) AS cut_games,
     coalesce(c.cuts, 0) AS cuts, coalesce(c.cut_chances, 0) AS cut_chances,
+    coalesce(c.title_cut_games, 0) AS title_cut_games, coalesce(c.title_cuts, 0) AS title_cuts,
+    coalesce(c.title_cut_chances, 0) AS title_cut_chances,
     coalesce(b.high_bids, 0) AS high_bids, b.first11, b.first12, b.first13
     FROM accounts AS a LEFT JOIN player_match_stats AS s ON s.account_id = a.id
     LEFT JOIN ranked_matches AS m ON m.id = s.match_id
@@ -65,8 +99,10 @@ export async function playerStatistics(db) {
   const rateLeader = (field, total) => uniqueLeader(eligible.filter(player => player[total] > 0), compareRate(field, total));
   const countLeader = key => uniqueLeader(results.filter(player => player[key] >= 0), compareTotal(key));
   const topBid = uniqueLeader(results.filter(player => player.rounds >= rules.minimumRounds), compareRate("bid_total", "rounds"));
+  const cutCandidates = results.filter(player => player.title_cut_games >= rules.percentGames && player.title_cut_chances > 0);
   const leaders = {
-    cuts: rateLeader("cuts", "cut_chances"), champion: rateLeader("wins", "games"), loser: rateLeader("losses", "games"),
+    cuts: cutCandidates.length === 1 ? cutCandidates[0] : uniqueLeader(cutCandidates, compareRate("title_cuts", "title_cut_chances")),
+    champion: rateLeader("wins", "games"), loser: rateLeader("losses", "games"),
     jeweler: rateLeader("met_bid", "rounds"), gambler: countLeader("high_bids"), veteran: countLeader("ranked_rounds")
   };
   return {rules, pairs:await rankedPairStatistics(db), players:results.map(player => {
@@ -86,6 +122,8 @@ export async function playerStatistics(db) {
       metBid:average(met_bid, rounds), ownRounds:own_rounds, otherRounds:other_rounds,
       ownBid:average(own_bid_total, own_rounds), otherBid:average(other_bid_total, other_rounds),
       cuts, cutRounds:cut_rounds, cutGames:cut_games, cutChances:cut_chances, cutRate:average(cuts, cut_chances),
+      titleCutGames:player.title_cut_games, titleCuts:player.title_cuts, titleCutChances:player.title_cut_chances,
+      titleCutRate:average(player.title_cuts, player.title_cut_chances),
       games, winRate:average(wins, games), lossRate:average(losses, games), highBids:high_bids, rankedRounds:ranked_rounds};
   })};
 }
