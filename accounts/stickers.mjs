@@ -1,4 +1,4 @@
-import {playStickerOnce} from "./sticker-playback.mjs";
+import {prepareStickerPlayback} from "./sticker-playback.mjs";
 
 const maxBytes = 10000000;
 const packBytes = 30000000;
@@ -131,7 +131,14 @@ export async function stickerImage(db, id, once = false) {
   if (!sticker) return error(404, "Стикер не найден.");
   const headers = {"Content-Type":sticker.mime, "Content-Length":String(sticker.bytes),
     "Cache-Control":"public, max-age=300", "X-Content-Type-Options":"nosniff"};
-  const response = bytes => new Response(once ? playStickerOnce(bytes, sticker.mime) : bytes, {headers});
+  if (once) {
+    headers["Access-Control-Expose-Headers"] = "X-Sticker-Duration-Ms";
+    headers["X-Sticker-Duration-Ms"] = "0";
+  }
+  const response = bytes => {
+    if (once) headers["X-Sticker-Duration-Ms"] = String(prepareStickerPlayback(bytes, sticker.mime).durationMs);
+    return new Response(bytes, {headers});
+  };
   if (sticker.image) return response(Uint8Array.fromBase64(sticker.image));
   const {results} = await db.prepare("SELECT data FROM sticker_chunks WHERE sticker_id = ? ORDER BY part").bind(id).all();
   if (!results.length) return error(404, "Стикер не найден.");

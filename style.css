@@ -535,10 +535,11 @@ dialog{color:var(--ink);background:#18382e;border:1px solid #ad986b;border-radiu
   65% { transform: translate(var(--dx), var(--dy)) scale(1.1); opacity: 1; }
   100% { transform: translate(var(--dx), calc(var(--dy) + 48px)) scale(.3); opacity: 0; }
 }
-.match-effect.loss { display: grid; place-items: center; background: #101a36bd; animation: loss-veil 4.2s both; }
+.match-effect.loss { display: grid; place-items: center; }
+.match-effect.loss:has(.crying-emoji:is(span, [src])) { background: #101a36bd; }
+.loss-sticker { display: grid; place-items: center; }
 .crying-emoji { font-size: clamp(114px, 35cqw, 335px); }
 img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: contain; border-radius: 22px; }
-@keyframes loss-veil { 0%, 100% { opacity: 0; } 22%, 75% { opacity: 1; } }
 @container game (max-width: 720px) {
   .felt { min-height: 275px; }
   .felt .trickcard { width: 45px; height: 64px; font-size: 45px; }

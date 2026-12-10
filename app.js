@@ -23,6 +23,8 @@
   const diceFaces = ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
   const reactions = RoomReactions;
   const reactionSlots = "[data-avatar-reaction], #spectatorReaction";
+  const reactionQueues = new Map(), seenReactions = new Set();
+  let reactionSessionStart;
   const reactionPicker = TableReactionPicker.create({escape:esc, face:reactionFace, send:sendReaction,
     present:showModal, manageStickers:() => openStickers("personal")});
   const avatarIcons = {
@@ -395,7 +397,7 @@
     document.removeEventListener("visibilitychange", wakeRoomAccount);
     closePublicTable();
     clearTimeout(timer?.id);
-    clearTimeout(speechTimer);
+    resetTableReactions();
     clearTimeout(seatExpiryTimer);
     clearMatchEffect();
     GameSound.reset();
@@ -1686,51 +1688,82 @@
   function hasCompanyAtTable() {
     return Boolean(room) && seats.filter(i => players[i] || (awayUntil[i] || 0) > Date.now()).length > 1;
   }
+  function resetTableReactions() {
+    clearTimeout(speechTimer);
+    reactionQueues.clear();
+    seenReactions.clear();
+    reactionSessionStart = undefined;
+  }
+  function enqueueReaction(entry, showEmojis) {
+    const id = JSON.stringify([entry.time, entry.seat, entry.name, entry.sticker || entry.text]);
+    if (seenReactions.has(id)) return;
+    seenReactions.add(id);
+    // Each snapshot contains at most 40 messages. Remember overlapping snapshots and reconnects.
+    if (seenReactions.size > 120) seenReactions.delete(seenReactions.values().next().value);
+    const duration = entry.sticker ? 6000 : 3000;
+    if (entry.time + duration <= reactionSessionStart) return;
+    if (entry.seat !== null && (!seats.includes(entry.seat) || entry.name !== (players[entry.seat] || displayName(entry.seat))
+        || !entry.sticker && !showEmojis)) return;
+    const slot = entry.seat === null ? "spectatorReaction" : `avatarReaction${entry.seat}`;
+    const queue = reactionQueues.get(slot) || [];
+    // Quick emoji replace one another. Uploaded stickers keep their place until playback finishes.
+    if (queue.length && !queue.at(-1).media) queue.pop();
+    queue.push({entry, id, duration, media:A.enabled && A.isStickerId(entry.sticker)});
+    reactionQueues.set(slot, queue);
+  }
+  screen.addEventListener("sticker-playback-ended", event => {
+    const slot = event.target.closest(reactionSlots);
+    const queue = reactionQueues.get(slot?.id);
+    if (!queue?.[0]?.media || queue[0].id !== slot.dataset.reaction) return;
+    queue.shift();
+    updateSpeech();
+  });
   function updateSpeech() {
     clearTimeout(speechTimer);
     if (!state || !screen.querySelector(".game-screen")) return;
-    const now = chatClock ? chatClock.time + performance.now() - chatClock.received : Date.now();
-    const latest = new Map(), latestReaction = new Map();
+    const local = performance.now();
+    const now = chatClock ? chatClock.time + local - chatClock.received : Date.now();
+    reactionSessionStart ??= now;
+    const latest = new Map();
     const showEmojis = hasCompanyAtTable();
-    let spectatorReaction;
+    let next = Infinity;
     for (const entry of chat) {
-      if (!(expires(entry) > now)) continue;
-      if (entry.reaction && entry.seat === null) {
-        spectatorReaction = entry;
-        continue;
-      }
-      if (entry.reaction && !entry.sticker && !showEmojis) continue;
-      if (seats.includes(entry.seat) && entry.name === (players[entry.seat] || displayName(entry.seat))) {
-        (entry.reaction ? latestReaction : latest).set(entry.seat, entry);
+      if (entry.reaction) enqueueReaction(entry, showEmojis);
+      else if (entry.time + 5000 > now && seats.includes(entry.seat) && entry.name === (players[entry.seat] || displayName(entry.seat))) {
+        latest.set(entry.seat, entry);
       }
     }
     for (const bubble of screen.querySelectorAll("[data-seat-chat]")) {
-      const text = latest.get(Number(bubble.dataset.seatChat))?.text ?? "";
+      const entry = latest.get(Number(bubble.dataset.seatChat));
+      const text = entry?.text ?? "";
       if (text !== bubble.textContent) bubble.textContent = text;
+      if (entry) next = Math.min(next, entry.time + 5000 - now);
     }
-    for (const effect of screen.querySelectorAll("[data-avatar-reaction]")) {
-      const entry = latestReaction.get(Number(effect.dataset.avatarReaction));
-      const signature = entry ? `${entry.time}:${entry.sticker || entry.text}` : "";
-      if (signature === (effect.dataset.reaction || "")) continue;
-      effect.dataset.reaction = signature;
-      paintReaction(effect, entry ? reactionMarkup(entry) : "");
-    }
-    fitAvatarEmojis();
-    const audience = $("spectatorReaction");
-    if (audience) {
-      $("audienceBar").hidden = seat !== null && watchers.length === 0 && !spectatorReaction;
-      const entry = spectatorReaction;
-      const signature = entry ? JSON.stringify([entry.time, entry.name, entry.sticker || entry.text]) : "";
-      if (signature !== (audience.dataset.reaction || "")) {
-        audience.dataset.reaction = signature;
-        paintReaction(audience, entry ? `<span class="spectator-sender"><small>Зритель</small><strong>${esc(entry.name)}</strong></span>
-          ${reactionMarkup(entry)}` : "");
+    for (const slot of screen.querySelectorAll(reactionSlots)) {
+      const queue = reactionQueues.get(slot.id);
+      const spectator = slot.id === "spectatorReaction";
+      while (queue?.length) {
+        const {entry, until} = queue[0];
+        const samePlayer = spectator || entry.name === (players[entry.seat] || displayName(entry.seat));
+        if (samePlayer && (spectator || entry.sticker || showEmojis) && (until === undefined || local < until)) break;
+        queue.shift();
+      }
+      const current = queue?.[0];
+      if (queue && !current) reactionQueues.delete(slot.id);
+      if (spectator) $("audienceBar").hidden = seat !== null && watchers.length === 0 && !current;
+      if (current && !current.media) {
+        current.until ??= local + current.duration;
+        next = Math.min(next, current.until - local);
+      }
+      const id = current?.id || "";
+      if (id !== (slot.dataset.reaction || "")) {
+        slot.dataset.reaction = id;
+        const sender = current && spectator ? `<span class="spectator-sender"><small>Зритель</small><strong>${esc(current.entry.name)}</strong></span>` : "";
+        paintReaction(slot, current ? sender + reactionMarkup(current.entry) : "");
       }
     }
-    const visible = [...latest.values(), ...latestReaction.values()];
-    if (spectatorReaction && audience) visible.push(spectatorReaction);
-    if (visible.length) speechTimer = setTimeout(updateSpeech, Math.max(25, Math.min(...visible.map(e => expires(e) - now))));
-    function expires(entry) {return entry.time + (entry.sticker ? 6000 : entry.reaction ? 3000 : 5000);}
+    fitAvatarEmojis();
+    if (Number.isFinite(next)) speechTimer = setTimeout(updateSpeech, Math.max(25, next));
   }
   function sendReaction(text, sticker) {
     if (!room || waitingForState || !state || seat !== null && !sticker && !hasCompanyAtTable()) return false;
@@ -1978,6 +2011,7 @@
       }
       return;
     }
+    if (screen.querySelector(".game-screen")) resetTableReactions();
     trickDisplay.reset();
     const scroll = screen.querySelector(".table-lobby") ? viewport.scrollTop : 0;
     const seatingChoice = managesTable() ? `<label>Рассадка<select id="seating">
@@ -2227,10 +2261,12 @@
           const radius = 64 + index % 3 * 27;
           return `<i style="--dx:${Math.round(Math.cos(radians) * radius)}px;--dy:${Math.round(Math.sin(radians) * radius)}px;--hue:${(index * 29 + burst * 62) % 360}"></i>`;
         }).join("")}</div>`).join("");
+    } else if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      layer.innerHTML = '<span class="crying-emoji">😭</span>';
     } else {
-      layer.innerHTML = matchMedia("(prefers-reduced-motion: reduce)").matches
-        ? '<span class="crying-emoji">😭</span>'
-        : '<img class="crying-emoji" src="assets/crying-emoji-9.gif" alt="">';
+      layer.innerHTML = '<table-sticker class="loss-sticker" data-min-display-ms="4200"><img class="crying-emoji" data-play-once="assets/crying-emoji-9.gif?v=2" alt=""></table-sticker>';
+      layer.firstElementChild.addEventListener("sticker-playback-ended", clearMatchEffect, {once:true});
+      return;
     }
     effectTimer = setTimeout(clearMatchEffect, result === "loss" ? 4200 : 2900);
   }

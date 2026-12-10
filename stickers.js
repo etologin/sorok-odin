@@ -18,25 +18,85 @@ const TableStickers = (() => {
     }
     const source = A.stickerUrl(id);
     if (!source) return "";
-    if (playback) return `<img class="sticker-art" data-play-once="${source}?play=once" alt="">`;
+    if (playback) return `<img class="sticker-art" data-play-once="${source}?play=once&amp;v=2" alt="">`;
     return `<img class="sticker-art" src="${source}" crossorigin="anonymous" decoding="async" alt="" ${lazy ? 'loading="lazy"' : ""}>`;
+  }
+
+  async function playbackFile(response) {
+    const file = await response.blob();
+    const header = response.headers.get("X-Sticker-Duration-Ms");
+    const durationMs = Number(header);
+    if (header !== null && Number.isSafeInteger(durationMs) && durationMs >= 0) return {file, durationMs};
+    // Bundled GIFs and older account servers supply only the original image bytes.
+    const {prepareStickerPlayback} = await import("./accounts/sticker-playback.mjs?v=2");
+    const prepared = prepareStickerPlayback(new Uint8Array(await file.arrayBuffer()), file.type.split(";")[0]);
+    return {file:new Blob([prepared.bytes], {type:file.type}), durationMs:prepared.durationMs};
+  }
+
+  // A decoded image gets a paint before its display clock starts. Background tabs
+  // suspend native animations, so only time spent in a visible tab counts.
+  function displayFor(duration, signal) {
+    return new Promise(resolve => {
+      let remaining = duration, started, frame, timer;
+      function pause() {
+        cancelAnimationFrame(frame);
+        clearTimeout(timer);
+        if (started !== undefined) remaining -= performance.now() - started;
+        started = undefined;
+      }
+      function finish() {
+        pause();
+        document.removeEventListener("visibilitychange", sync);
+        signal.removeEventListener("abort", finish);
+        resolve();
+      }
+      function tick() {
+        remaining -= performance.now() - started;
+        started = performance.now();
+        if (remaining <= 0) finish();
+        else timer = setTimeout(tick, Math.min(remaining, 2147483647));
+      }
+      function sync() {
+        pause();
+        if (document.hidden) return;
+        frame = requestAnimationFrame(() => {
+          frame = requestAnimationFrame(() => {
+            started = performance.now();
+            tick();
+          });
+        });
+      }
+      if (signal.aborted) return resolve();
+      signal.addEventListener("abort", finish, {once:true});
+      document.addEventListener("visibilitychange", sync);
+      sync();
+    });
   }
 
   customElements.define("table-sticker", class extends HTMLElement {
     async connectedCallback() {
+      // Wait for children and for synchronous table redraws to restore the original node.
+      await Promise.resolve();
       const image = this.querySelector("img[data-play-once]");
-      if (!image || this.request) return;
+      if (!this.isConnected || !image || this.request) return;
       const request = this.request = new AbortController();
       try {
-        // Cache the file at its stable HTTP URL, but start an independent animation on each send.
         const response = await fetch(image.dataset.playOnce, {signal:request.signal});
         if (!response.ok) throw new Error("Не удалось загрузить стикер");
-        const file = await response.blob();
-        if (request.signal.aborted || !this.isConnected) return;
+        const {file, durationMs} = await playbackFile(response);
+        if (document.hidden) await displayFor(0, request.signal);
+        if (request.signal.aborted) return;
+        // Give each send a new timeline, including simultaneous sends of the same GIF.
         this.playbackUrl = URL.createObjectURL(file);
         image.src = this.playbackUrl;
+        await image.decode();
+        const minimum = Number(this.dataset.minDisplayMs ?? (durationMs > 0 ? 0 : 6000));
+        await displayFor(Math.max(minimum, durationMs + 350), request.signal);
       } catch {
         if (!request.signal.aborted) image.alt = "Не удалось загрузить стикер";
+      }
+      if (!request.signal.aborted && this.isConnected) {
+        this.dispatchEvent(new Event("sticker-playback-ended", {bubbles:true}));
       }
     }
 
