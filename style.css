@@ -775,6 +775,7 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .game-screen .voice-controls .quiet { min-height: 34px; }
 .game-screen .voice-status { text-align: start; }
 .game-result { order: 8; min-width: 0; }
+.score-player { overflow-wrap:anywhere; }
 .match-rating { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 4px; margin-top:3px; font-size:12px; font-variant-numeric:tabular-nums; }
 .rating-after { color:var(--ink); }
 .rating-change { color:var(--soft); white-space:nowrap; }

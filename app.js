@@ -2243,8 +2243,8 @@
     return `<table class="scores"><thead><tr><th>Игрок</th><th>Ставка</th><th>Взятки</th><th>Очки</th></tr></thead><tbody>${seats.map(i => {
       const change = changes?.[i];
       const rating = change ? `<small class="match-rating">Рейтинг <span class="rating-after">${esc(change.after)}</span>
-        <strong class="rating-change" data-direction="${Math.sign(change.delta)}" title="Изменение рейтинга">${signedRating(change.delta)}</strong></small>` : "";
-      return `<tr><td>${esc(displayName(i))}${i === seat ? " · ты" : ""}${rating}</td><td>${table.bids[i] ?? "—"}</td><td>${table.tricks[i]}</td><td>${table.scores[i]}${table.delta.length ? ` (${table.delta[i] > 0 ? "+" : ""}${table.delta[i]})` : ""}</td></tr>`;
+        <strong class="rating-change" data-direction="${Math.sign(change.delta)}" title="Изменение рейтинга">${change.delta === 0 ? "без изменений" : signedRating(change.delta)}</strong></small>` : "";
+      return `<tr><td class="score-player">${esc(displayName(i))}${i === seat ? " · ты" : ""}${rating}</td><td>${table.bids[i] ?? "—"}</td><td>${table.tricks[i]}</td><td>${table.scores[i]}${table.delta.length ? ` (${table.delta[i] > 0 ? "+" : ""}${table.delta[i]})` : ""}</td></tr>`;
     }).join("")}</tbody></table>`;
   }
   function scoreHistory() {
