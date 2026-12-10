@@ -108,7 +108,7 @@ test("Web Push registration, encryption, authenticated delivery, opt-out and exp
     const key=createPublicKey({format:"jwk",key:{kty:"EC",crv:"P-256",x:publicKey.subarray(1,33).toString("base64url"),y:publicKey.subarray(33).toString("base64url")}});
     assert(verify("sha256",Buffer.from(head+"."+claim),{key,dsaEncoding:"ieee-p1363"},Buffer.from(signature,"base64url")));
     assert.equal(JSON.parse(Buffer.from(claim,"base64url")).aud,new URL(url).origin);
-    assert.equal(options.redirect,"error");
+    assert.equal(options.redirect,"manual");
   }
   await reg("guest",guest,{native:true});sent=[];
   await deliverTablePush(env,room,{...event,kind:"started"},{key:"host"},read(),async(url)=>{sent.push(url);return new Response(null,{status:410});});

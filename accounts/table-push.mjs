@@ -123,11 +123,16 @@ export async function deliverTablePush(env, room, event, actor, state, fetchPush
     if (!knownPushEndpoint(sub.endpoint)) return;
     const aud = new URL(sub.endpoint).origin;
     if (!credentials.has(aud)) credentials.set(aud,vapidAuthorization(env,aud));
+    let stage = "encryption";
     try {
-      const body = await encryptedRecord(sub, payload), authorization = await credentials.get(aud);
+      const body = await encryptedRecord(sub, payload);
+      stage = "signature";
+      const authorization = await credentials.get(aud);
       const headers = {Authorization:authorization, TTL:"180", Urgency:"high", "Content-Encoding":"aes128gcm",
         "Content-Type":"application/octet-stream", Topic:room+"-"+event.kind};
-      const send = () => fetchPush(sub.endpoint, {method:"POST",headers,body,redirect:"error",signal:AbortSignal.timeout(8000)});
+      stage = "transport";
+      // On this Worker's compatibility date, manual is the mode that prevents redirect hops.
+      const send = () => fetchPush(sub.endpoint, {method:"POST",headers,body,redirect:"manual",signal:AbortSignal.timeout(8000)});
       let response = await send();
       if (retries > 0 && [429,502,503,504].includes(response.status)) {
         const delay = Number(response.headers.get("Retry-After") ?? 1);
@@ -138,9 +143,10 @@ export async function deliverTablePush(env, room, event, actor, state, fetchPush
         }
       }
       if (response.status === 404 || response.status === 410) {
+        stage = "subscription cleanup";
         await env.DB.prepare("DELETE FROM table_push_subscriptions WHERE endpoint=? AND auth=? AND member_key=? AND room=?")
           .bind(sub.endpoint,sub.auth,sub.member_key,room).run();
       } else if (!response.ok) console.warn("Table push service returned",response.status);
-    } catch {console.warn("Table push delivery failed");}
+    } catch {console.warn("Table push delivery failed during",stage);}
   }));
 }
