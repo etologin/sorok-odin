@@ -26,8 +26,8 @@ async function setup(t) {
     const statement = db.prepare(sql);
     return {bind:(...args) => ({first:() => statement.get(...args), all:() => ({results:statement.all(...args)})})};
   }}};
-  const get = async (id, after = null, extra = {}) => {
-    const url = new URL(origin + "/me/matches");
+  const get = async (id, after = null, extra = {}, path = "/me/matches") => {
+    const url = new URL(origin + path);
     if (after !== null) url.searchParams.set("after", after);
     for (const [key,value] of Object.entries(extra)) url.searchParams.set(key, value);
     const headers = {Origin:origin};
@@ -93,4 +93,38 @@ test("history backfill imports checkpoints once and only assigns provable legacy
   assert.equal((await history("a")).find(m => m.id === "with-snapshot").delta,-2);
   assert.equal((await history("d")).find(m => m.id === "undated-old").delta,null);
   assert.deepEqual(db.prepare("SELECT rating,wins,losses FROM accounts ORDER BY id").all(),before);
+});
+
+test("a public profile shows the selected player's results to a guest and to another player", async t => {
+  const {db,get} = await setup(t);
+  const player = crypto.randomUUID(), empty = crypto.randomUUID();
+  const account = db.prepare("INSERT INTO accounts(id,login,login_key,salt,password_hash,rating) VALUES (?,?,?,'','',?)");
+  account.run(player,"visible","visible",5);
+  account.run(empty,"empty","empty",1000);
+  const players = JSON.stringify(["a",player,"c","d"]);
+  const names = JSON.stringify(["Анна","Борис","Вера","Дима"]);
+  const insert = db.prepare("INSERT INTO ranked_matches(id,room,host_seat,roster,names,game) VALUES (?,?,0,?,?,?)");
+  const finish = db.prepare("UPDATE ranked_matches SET winner=? WHERE id=?");
+  const stamp = Date.UTC(2026,11,11);
+  for (let i = 0; i < 21; i++) {
+    insert.run("public-"+i,"123456",players,names,JSON.stringify({finishedAt:stamp + i}));
+    finish.run(i % 2,"public-"+i);
+  }
+  insert.run("public-tournament",crypto.randomUUID(),players,names,JSON.stringify({finishedAt:stamp + 25}));
+  finish.run(1,"public-tournament");
+  const path = `/players/${player}/matches`;
+  const first = await (await get(null,null,{},path)).json();
+  assert.equal(first.matches.length,20);
+  assert.ok(first.next);
+  assert.equal(first.matches[0].won,false);
+  assert.deepEqual(first.matches[0].opponents,["Вера","Анна"]);
+  assert.equal(first.matches[0].partner,"Дима");
+  assert.equal(first.matches[1].won,true);
+  assert.ok(first.matches[1].delta > 0);
+  assert.deepEqual(await (await get("a",null,{},path)).json(),first);
+  const second = await (await get(null,first.next,{},path)).json();
+  assert.equal(second.next,null);
+  assert.deepEqual(second.matches.map(({id,delta}) => [id,delta]),[["public-0",-5]]);
+  assert.deepEqual(await (await get(null,null,{},`/players/${empty}/matches`)).json(),{matches:[],next:null});
+  assert.equal((await get(null,null,{},`/players/${crypto.randomUUID()}/matches`)).status,404);
 });

@@ -15,8 +15,9 @@ const read = (db, code) => db.prepare("SELECT * FROM server_rooms WHERE room = ?
 const nameOf = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
 const live = (member, now) => Boolean(member && !member.sleep && !member.left && now - member.seen < presence);
 const awakeSeat = (state, seat, now) => live(state.members[state.seats[seat]], now);
-const hostSeat = state => Math.max(0, state.seats.indexOf(state.owner));
-const canManage = (state, key, now) => key === state.owner || state.seats.includes(key) && !live(state.members[state.owner], now);
+const hostSeat = state => Math.max(0, state.seats.indexOf(state.seats.includes(state.owner) ? state.owner : state.delegate));
+const canManage = (state, key, now) => key === state.owner || state.seats.includes(key) &&
+  (!state.seats.includes(state.owner) || !live(state.members[state.owner], now));
 const phase = state => state.match ? "ranked" : state.game ? "playing" : "lobby";
 const occupancy = state => state.seats.filter(Boolean).length;
 function notifyAvailableAt(state, key) {
@@ -86,6 +87,7 @@ function launchGame(state, now, rated, order = seats) {
   state.reseating = false;
   state.swap = null;
   state.seatDraw = null;
+  state.substitution = null;
   if (rated) state.match = crypto.randomUUID();
   else state.game = Game.startDice(state.startScores);
   touch(state, now);
@@ -121,6 +123,9 @@ function view(state, key, now) {
   }
   const bots = botSeats(state);
   const draw = state.seatDraw;
+  const offer = state.substitution;
+  const substitution = offer && offer.until > now && (key === offer.from || state.seats[offer.seat] === key)
+    ? {id:offer.id, incoming:key !== offer.from, from:state.members[offer.from]?.name, seat:offer.seat} : null;
   return {seat, hostSeat:hostSeat(state), manages:canManage(state, key, now), owner:state.owner === key,
     title:state.members[state.owner].name, seating:state.seating, revision:state.revision, chat:state.chat, chatTime:now,
     announcement:state.announcement || null, notifyStartAvailableAt:notifyAvailableAt(state,key),
@@ -131,15 +136,26 @@ function view(state, key, now) {
     playerIds:state.seats.map(id => state.members[id]?.account ?? null),
     watchers:[...watchers.values()], voice, botsEnabled:state.bots, reseating:state.reseating,
     seatSwap:state.swap, cardPreview:state.preview, rankedId:state.match, rated:state.rated !== false,
+    substitution,
     seatDraw:draw ? {id:draw.id, round:draw.round, waiting:draw.waiting, cards:draw.cards,
       high:draw.endsAt ? draw.high : null, endsAt:draw.endsAt || null} : null,
     startScores:state.startScores ?? [0,0,0,0],
     state:state.game ? Game.view(state.game, seat) : null};
 }
 
-async function write(db, row, state, now, ranked, leavingKey) {
+async function write(db, row, state, now, ranked, leavingKey, transfer) {
   const update = db.prepare(`UPDATE server_rooms SET state=?, host=?, seated=?, phase=?, updated_at=?, version=version+1
-    WHERE room=? AND version=?`).bind(JSON.stringify(state), state.members[state.owner].name, occupancy(state), phase(state), now, row.room, row.version);
+    WHERE room=? AND version=? ${transfer ? "AND EXISTS (SELECT 1 FROM ranked_matches WHERE id=? AND winner IS NULL AND version=?)" : ""}`)
+    .bind(JSON.stringify(state), state.members[state.owner].name, occupancy(state), phase(state), now, row.room, row.version,
+      ...(transfer ? [state.match,transfer.version] : []));
+  if (transfer) {
+    const delegate = db.prepare(`UPDATE ranked_matches SET game=json_set(game,'$.seatControllers',json(?)), version=version+1
+      WHERE id=? AND version=? AND EXISTS (SELECT 1 FROM server_rooms WHERE room=? AND version=?
+        AND json_extract(state, '$.lastSubstitution')=?)`)
+      .bind(JSON.stringify(transfer.controllers),state.match,transfer.version,row.room,row.version+1,state.lastSubstitution);
+    const [stored] = await db.batch([update,delegate]);
+    return stored.meta.changes > 0;
+  }
   if (leavingKey) {
     const unsubscribe = db.prepare(`DELETE FROM table_push_subscriptions WHERE room=? AND owner_key=? AND member_key=?
       AND EXISTS (SELECT 1 FROM server_rooms WHERE room=? AND version=?)`).bind(row.room,state.owner,leavingKey,row.room,row.version);
@@ -194,7 +210,7 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
     }
     const state = JSON.parse(row.state);
     const wasFull = occupancy(state) === 4, wasPaused = Boolean(state.game?.pause);
-    let member = state.members[key], dirty = false, ranked;
+    let member = state.members[key], dirty = false, ranked, transfer;
     if (kind === "leave" && !member) {
       // An idle spectator can disappear from presence before explicitly leaving.
       await db.prepare("DELETE FROM table_push_subscriptions WHERE room=? AND owner_key=? AND member_key=?").bind(code,state.owner,key).run();
@@ -206,6 +222,15 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
         for (const id of Object.keys(state.members)) if (id !== state.owner && !state.seats.includes(id) && !live(state.members[id], now)) delete state.members[id];
         if (Object.keys(state.members).length >= 24) return error(409, "Стол заполнен.");
         member = state.members[key] = memberOf(body, account, now);
+      }
+      if (body.reclaim === true && account && !state.seats.includes(key) && !state.seatDraw) {
+        const previous = state.seats.find(id => state.members[id]?.account === account.id && !live(state.members[id], now));
+        if (previous) {
+          state.seats[state.seats.indexOf(previous)] = key;
+          if (previous === state.owner || previous === state.delegate) state.delegate = key;
+          if (state.substitution) state.substitution = null;
+          touch(state, now);
+        }
       }
       if (!body.watch && !state.match && !state.seatDraw && !state.seats.includes(key) && (state.game || state.seating === "random")) {
         const empty = state.seats.indexOf(null);
@@ -292,16 +317,18 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
         const outcome = await db.prepare("SELECT winner FROM ranked_matches WHERE id=?").bind(state.match).first();
         if (typeof outcome?.winner === "number") {
           state.match = null;
+          state.substitution = null;
           state.startScores = [0,0,0,0];
           state.reseating = true;
           touch(state, now);
         }
       } else if (game && !game.pause && ["result", "redeal", "over"].includes(game.phase)) {
-        if (game.phase === "over") {state.game = null; state.startScores = [0,0,0,0]; state.reseating = true;}
+        if (game.phase === "over") {state.game = null; state.substitution = null; state.startScores = [0,0,0,0]; state.reseating = true;}
         else state.game = Game.deal(game);
         touch(state, now);
       }
     } else if (kind === "leave") {
+      if (state.substitution?.from === key || state.substitution?.seat === player) state.substitution = null;
       if (state.match && player >= 0) {member.left = true; member.voice = false;}
       else {
         member.left = true;
@@ -330,6 +357,37 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
       const {from,to} = state.swap;
       if (body.accept === true) [state.seats[from],state.seats[to]] = [state.seats[to],state.seats[from]];
       state.swap = null;
+    } else if (kind === "substitute-offer" || kind === "substitute-answer") {
+      const match = state.match ? await db.prepare("SELECT version, roster, game, winner FROM ranked_matches WHERE id=?").bind(state.match).first() : null;
+      if (!(match?.winner === null || game && game.phase !== "over")) return error(409, "Замена доступна во время партии.");
+      const offer = state.substitution;
+      if (kind === "substitute-offer") {
+        if (player >= 0 || !seats.includes(body.seat) || !state.seats[body.seat]) return error(409, "Выбери игрока за столом.");
+        if (match && (!account || (JSON.parse(match.game).seatControllers ?? JSON.parse(match.roster)).includes(account.id))) {
+          return error(409, "Для замены нужен аккаунт зрителя, который сейчас не играет за столом.");
+        }
+        if (offer?.until > now) return error(409, "За столом уже ждут ответа на предложение о замене.");
+        state.substitution = {id:crypto.randomUUID(),from:key,seat:body.seat,until:now+60000,account:account?.id ?? null};
+      } else {
+        if (!offer || offer.id !== body.id || offer.until <= now || offer.seat !== player) return error(409, "Предложение о замене уже недоступно.");
+        if (body.accept === true) {
+          const incoming = state.members[offer.from];
+          if (!live(incoming, now) || state.seats.includes(offer.from)) return error(409, "Зритель больше не ждёт замену.");
+          if (match) {
+            const controllers = JSON.parse(match.game).seatControllers ?? JSON.parse(match.roster);
+            if (controllers[player] !== account?.id || !offer.account || incoming.account !== offer.account || controllers.includes(offer.account)) {
+              return error(409, "Аккаунты за столом изменились. Отправь предложение заново.");
+            }
+            controllers[player] = offer.account;
+            transfer = {version:match.version,controllers};
+          }
+          state.seats[player] = offer.from;
+          if (key === state.owner || key === state.delegate) state.delegate = offer.from;
+          state.lastSubstitution = offer.id;
+          touch(state, now);
+        }
+        state.substitution = null;
+      }
     } else if (kind === "voice") {
       member.peer = typeof body.peer === "string" && /^[\w-]{1,80}$/.test(body.peer) ? body.peer : null;
       member.voice = body.joined === true;
@@ -353,9 +411,11 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
     }
     if (kind === "account" || kind === "join") {
       const previousAccount = member.account;
-      member.account = account?.id ?? null;
-      if (account?.name) member.name = account.name;
-      if (account?.avatar) member.avatar = account.avatar;
+      if (!state.match || player < 0 || previousAccount === account?.id) {
+        member.account = account?.id ?? null;
+        if (account?.name) member.name = account.name;
+        if (account?.avatar) member.avatar = account.avatar;
+      }
       if (player >= 0 && state.seatDraw?.rated && previousAccount !== member.account) {
         state.seatDraw = null;
         touch(state, now);
@@ -369,13 +429,13 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
       dirty = true;
     }
     const advanced = (kind !== "action" || rejected) && tick(state, now);
-    if (!(dirty || advanced) || await write(db, row, state, now, ranked, kind === "leave" ? key : null)) {
+    if (!(dirty || advanced) || await write(db, row, state, now, ranked, kind === "leave" ? key : null, transfer)) {
       if (kind === "notify-start") sendPush(code,state.announcement,{key,account:member.account},state);
       else if ((!wasFull && occupancy(state) === 4) || (wasPaused && state.game && !state.game.pause)) {
         sendPush(code,{kind:wasPaused && !state.game.pause ? "resumed" : "full",id:crypto.randomUUID(),at:now},
           {key,account:member.account},state);
       }
-      if (advanced || cameOnline || startsAfterDraw || kind !== "sync") changed();
+      if (advanced || cameOnline || startsAfterDraw || kind !== "sync") changed(transfer ? state.match : undefined);
       return {...view(state, key, now), notice:rejected};
     }
   }

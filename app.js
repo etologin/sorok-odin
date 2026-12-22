@@ -114,18 +114,20 @@
         <td>${esc(player.name || player.login)}</td><td>${player.rating}</td><td>${player.wins}</td></tr>`).join("")}</tbody></table>`;
     });
   }
-  function openMatchHistory() {
-    showModal(`<button id="historyBack" class="quiet" type="button">← В аккаунт</button>
-      <h2 class="match-history-title">Мои рейтинговые партии</h2>
+  function openMatchHistory({playerId, name, back = openAccount} = {}) {
+    const own = !playerId;
+    showModal(`<button id="historyBack" class="quiet" type="button">${own ? "← В аккаунт" : "← В профиль"}</button>
+      <h2 class="match-history-title">${own ? "Мои рейтинговые партии" : "Рейтинговые партии"}</h2>
+      ${own ? "" : `<p class="muted">${esc(name)}</p>`}
       <ol id="matchHistory" class="match-history"></ol>
       <p id="historyStatus" class="notice" role="status"></p>
       <button id="moreMatches" class="secondary" type="button" hidden>Показать ещё</button>`);
     const list = $("matchHistory"), status = $("historyStatus"), more = $("moreMatches");
-    const login = A.profile.login;
+    const login = A.profile?.login;
     const clock = new Intl.DateTimeFormat("ru-RU", {dateStyle:"medium", timeStyle:"short"});
     const day = new Intl.DateTimeFormat("ru-RU", {dateStyle:"medium", timeZone:"UTC"});
     let after = null;
-    on("historyBack", () => openAccount());
+    on("historyBack", () => back());
     function row(match) {
       const fullTime = Number.isFinite(match.playedAt);
       const date = fullTime ? new Date(match.playedAt) : new Date(match.playedOn + "T00:00:00Z");
@@ -137,23 +139,24 @@
         : '<small>Изменение рейтинга не сохранено</small>';
       const winners = '<span class="history-winners">Победители</span>';
       return `<li class="match-history-item"><div class="history-heading"><strong class="match-outcome">${match.won ? "Победа" : "Поражение"}</strong>${when}</div>
-        <dl><div><dt>Твоя пара ${match.won ? winners : ""}</dt><dd>Ты и ${esc(match.partner)}</dd></div>
+        <dl><div><dt>${own ? "Твоя пара" : "Пара игрока"} ${match.won ? winners : ""}</dt><dd>${own ? "Ты" : esc(name)} и ${esc(match.partner)}</dd></div>
         <div><dt>Соперники ${match.won ? "" : winners}</dt><dd>${match.opponents.map(esc).join(" и ")}</dd></div></dl>
         <div class="history-rating">${rating}</div></li>`;
     }
-    const visible = () => list.isConnected && dialog.open && A.profile?.login === login;
+    const visible = () => list.isConnected && dialog.open && (!own || A.profile?.login === login);
     async function load() {
       if (more.disabled) return;
       more.disabled = true;
       status.textContent = "Загружаем партии…";
       try {
-        const page = await A.matchHistory(after);
+        const page = await A.matchHistory(after, playerId);
         if (!visible()) return;
         list.insertAdjacentHTML("beforeend", page.matches.map(row).join(""));
         after = page.next;
         more.hidden = !after;
         more.textContent = "Показать ещё";
-        status.textContent = list.childElementCount ? "" : "У тебя пока нет завершённых рейтинговых партий.";
+        status.textContent = list.childElementCount ? "" : own ? "У тебя пока нет завершённых рейтинговых партий."
+          : "У игрока пока нет завершённых рейтинговых партий.";
       } catch (error) {
         if (!visible()) return;
         status.textContent = error.message;
@@ -284,18 +287,24 @@
       refreshAccountOverview();
       return;
     }
-    const id = (ranked?.playerIds ?? serverInfo?.playerIds)?.[i];
+    const id = (serverInfo?.playerIds ?? ranked?.playerIds)?.[i];
+    openPlayerProfile(id, displayName(i), seatAvatars[i]);
+  }
+  function openPlayerProfile(id, name, avatar) {
     const title = (name, avatar) => `<div class="account-player">${avatarMarkup(avatar)}<h2>${esc(name)}</h2></div>`;
-    const heading = title(displayName(i), seatAvatars[i]);
+    const heading = title(name, avatar);
     if (!id) {
       showModal(`${heading}<p class="muted">Игрок за столом</p>`);
       return;
     }
     showModal(`<div id="seatProfileDetails">${heading}</div>${resultsControls}`);
     watchResults("profile", () => A.playerProfile(id), profile => {
-      $("seatProfileDetails").innerHTML = `${title(profile.name || profile.login, profile.avatar)}
+      const name = profile.name || profile.login;
+      $("seatProfileDetails").innerHTML = `${title(name, profile.avatar)}
         <dl class="account-stats">${accountResults(profile)}</dl>
-        <div class="actions">${button("seatProfileStats","Статистика и звания","secondary")}</div>`;
+        <div class="actions">${button("seatProfileMatches","История партий","secondary")}
+          ${button("seatProfileStats","Статистика и звания","secondary")}</div>`;
+      on("seatProfileMatches", () => openMatchHistory({playerId:id, name, back:() => openPlayerProfile(id, name, profile.avatar)}));
       on("seatProfileStats", () => openStatistics(profile.login));
     });
   }
@@ -339,7 +348,7 @@
           ${playing ? "" : button("signOut", "Выйти из аккаунта", "quiet")}</div><p class="notice" id="accountError" role="status">${esc(notice)}</p>`);
       on("profileSettings", openProfileSettings);
       on("profileLeaders", () => openLeaders());
-      on("profileMatches", openMatchHistory);
+      on("profileMatches", () => openMatchHistory());
       on("profileStatistics", () => openStatistics());
       on("profileStickers", () => openStickers("personal"));
       on("refreshProfileStats", refreshAccountOverview);
@@ -539,16 +548,19 @@
     if (mode === "home") return;
     if (mode === "setup" || mode === "tournaments") {home(); return;}
     if (mode === "tournament") {showTournaments(tournamentId); return;}
-    showModal(`<h2>Выйти из игры?</h2><p>${mode === "host" ? "Комната закроется для всех игроков." : "Текущая партия на этом устройстве завершится."}</p><br>${button("exitGame","Выйти","secondary")}`);
+    const closesRoom = mode === "host" && (!network?.cloud || seat !== null);
+    const keepSeat = !closesRoom && network?.cloud && seat !== null && ranked && state?.phase !== "over";
+    showModal(`<h2>Выйти из игры?</h2><p>${closesRoom ? "Комната закроется для всех игроков."
+      : keepSeat ? "Место сохранится за тобой до конца партии." : "Ты выйдешь из комнаты на этом устройстве."}</p><br>${button("exitGame","Выйти","secondary")}`);
     on("exitGame", async () => {
       dialog.close();
       const exit = () => {forgetSession(); home();};
       if (network?.cloud) {
         const link = network;
         const current = readSession();
-        if (await link.exit(mode === "host") && network === link) {
+        if (await link.exit(closesRoom) && network === link) {
           TableNotifications.unbind();
-          forgetSavedRoom(current?.room, current?.identity?.token);
+          if (!keepSeat) forgetSavedRoom(current?.room, current?.identity?.token);
           exit();
         }
         return;
@@ -734,7 +746,8 @@
   function keepSavedRoom(code, identity, owner, title) {
     const list = savedRooms(), now = Date.now();
     const existing = list.find(entry => entry.room === code && entry.identity.token === identity.token);
-    if (existing && existing.owner === owner && existing.title === title && now - existing.savedAt < 300000) return;
+    if (existing && existing.owner === owner && existing.title === title &&
+        existing.identity.watch === identity.watch && now - existing.savedAt < 300000) return;
     const next = [{room:code, identity, owner, title, savedAt:now}, ...list.filter(entry => entry.room !== code)].slice(0, 8);
     try {localStorage.setItem(savedRoomsKey, JSON.stringify(next));} catch {}
   }
@@ -945,8 +958,11 @@
     const previous = readSession();
     if (server) {
       if (host) {createServerTable(); return;}
-      const returning = previous?.mode === "server" && previous.room === code && validToken(previous.identity?.token)
-        ? previous : savedRooms().find(entry => entry.room === code);
+      const current = previous?.mode === "server" && previous.room === code && validToken(previous.identity?.token)
+        ? previous : null;
+      const saved = savedRooms().find(entry => entry.room === code && !entry.identity.watch);
+      const returning = spectator ? current?.identity.watch ? current : null
+        : current && !current.identity.watch ? current : saved ?? current;
       const token = returning?.identity.token ?? crypto.randomUUID();
       startServerRoom(code, {token, name:playerName(), watch:spectator, avatar:playerAvatar(), viewer:viewerId(code)},
         returning?.owner === true, false, !spectator);
@@ -980,7 +996,7 @@
     on("offlinePractice", startSolo);
     // Joining as a viewer obtains the live roster without taking the first vacant seat.
     // A reconnecting token still recovers its reserved seat.
-    network = ServerRoom.connect(code, {...identity,watch:!create,kind:create ? "create" : "join"}, {
+    network = ServerRoom.connect(code, {...identity,watch:!create,reclaim:!identity.watch,kind:create ? "create" : "join"}, {
       change(path) {
         if (ranked && (path === null || path === "/matches/" + ranked.id)) {
           ranked.changed = true;
@@ -993,14 +1009,14 @@
         serverInfo = message;
         owner = message.owner === true;
         mode = owner ? "host" : "guest";
-        if (!message.rankedId) identity.watch = message.seat === null;
+        identity.watch = message.seat === null;
         remember(true);
         notificationRoom = {code, identity, owner};
         TableNotifications.bind(code, identity.token);
         if (TableNotifications.status().enabled || message.seat !== null && (message.state || message.rankedId)) keepSavedRoom(code, identity, owner, message.title);
-        else if (message.seat !== null) forgetSavedRoom(code, identity.token);
+        else if (message.seat !== null || !firstSnapshot && previousSeat !== null) forgetSavedRoom(code, identity.token);
         hostSeat = message.hostSeat;
-        if (!message.rankedId || !ranked) seat = message.seat;
+        seat = message.seat;
         players = message.players;
         seatNames = message.seatNames;
         seatAvatars = message.avatars;
@@ -1030,12 +1046,12 @@
         if (message.notice) automaticTurn = undefined;
         if (previousSeat !== seat) selectedCard = selectedDecision = null;
         const signature = JSON.stringify([seat,revision,players,seatAvatars,seating,botsEnabled,accountSeats,reseating,seatSwap,message.seatDraw,
-          serverInfo.manages,serverInfo.online,serverInfo.bots,serverInfo.free,serverInfo.rated,serverInfo.startScores,networkStatus]);
+          serverInfo.manages,serverInfo.online,serverInfo.bots,serverInfo.free,serverInfo.rated,serverInfo.startScores,serverInfo.substitution,networkStatus]);
         const repaint = signature !== painted;
         painted = signature;
         if (message.rankedId) {
-          const entering = ranked?.id !== message.rankedId;
-          connectRanked(message.rankedId, identity.watch && message.seat === null);
+          const entering = ranked?.id !== message.rankedId || ranked.watch !== identity.watch;
+          connectRanked(message.rankedId, identity.watch);
           if (!entering && state) repaint ? render() : paintLiveRoom();
         } else {
           stopRanked();
@@ -1898,8 +1914,31 @@
     if (!room) return "";
     return button("chat", "Чат", "quiet") + button("watchers", `Зрители · ${watchers.length}`, "quiet")
       + (network?.cloud ? button("roomAlerts", "Уведомления", "quiet") : "")
+      + (network?.cloud && seat === null && state && state.phase !== "over" && !serverInfo?.substitution
+        ? button("offerSubstitute", "Предложить замену", "quiet") : "")
       + (managesTable() && !ranked ? button("botsToggle", botsEnabled ? "Боты вкл." : "Боты выкл.", "quiet") : "")
       + (A.enabled ? "" : button("invite", "Пригласить", "quiet"));
+  }
+  function openSubstitution() {
+    if (ranked && !A.signedIn) {
+      openAccount(false, "Войди в аккаунт, чтобы заменить игрока в рейтинговой партии.");
+      return;
+    }
+    showModal(`<h2>Кого заменить?</h2><ul id="substitutionChoices" class="members">${seats.filter(i => players[i]).map(i =>
+      `<li><strong>${esc(displayName(i))}</strong>
+        <button type="button" class="quiet" data-replace-seat="${i}">Предложить</button></li>`).join("")}</ul>`);
+    $("substitutionChoices").onclick = event => {
+      const target = event.target.closest("[data-replace-seat]");
+      if (target && network.send({kind:"substitute-offer", seat:Number(target.dataset.replaceSeat)})) dialog.close();
+    };
+  }
+  function substitutionMarkup() {
+    const offer = serverInfo?.substitution;
+    if (!offer || state?.phase === "over") return "";
+    return offer.incoming ? `<div class="controls seat-substitution"><p><strong>${esc(offer.from)}</strong> хочет занять твоё место.
+      ${ranked ? "Изменение рейтинга за это место будет начислено тебе." : ""}</p>
+      <div class="actions">${button("acceptSubstitute","Передать место","primary")}${button("declineSubstitute","Отклонить","quiet")}</div></div>`
+      : `<p class="notice seat-substitution" role="status">Предложение отправлено игроку ${esc(displayName(offer.seat))}.</p>`;
   }
   function openNotificationControls() {
     showModal(`<h2>Уведомления стола</h2><p>${seat === null ? "Получай сигнал, когда игрок зовёт всех за стол." :
@@ -2074,6 +2113,11 @@
   }
   function wireRoomButtons() {
     on("chat", openChat);
+    on("offerSubstitute", openSubstitution);
+    const offer = serverInfo?.substitution;
+    const answer = accept => network?.send({kind:"substitute-answer", id:offer?.id, accept});
+    on("acceptSubstitute", () => answer(true));
+    on("declineSubstitute", () => answer(false));
     on("roomAlerts", openNotificationControls);
     on("invite", invite);
     on("watchers", () => {showModal('<h2>Зрители</h2><div id="watchersList" aria-live="polite"></div>'); paintWatchers();});
@@ -2364,7 +2408,9 @@
       const change = changes?.[i];
       const rating = change ? `<small class="match-rating">Рейтинг <span class="rating-after">${esc(change.after)}</span>
         <strong class="rating-change" data-direction="${Math.sign(change.delta)}" title="Изменение рейтинга">${change.delta === 0 ? "без изменений" : signedRating(change.delta)}</strong></small>` : "";
-      return `<tr><td class="score-player">${esc(displayName(i))}${i === seat ? " · ты" : ""}${rating}</td><td>${table.bids[i] ?? "—"}</td><td>${table.tricks[i]}</td><td>${table.scores[i]}${table.delta.length ? ` (${table.delta[i] > 0 ? "+" : ""}${table.delta[i]})` : ""}</td></tr>`;
+      const mine = i === seat && (!changes || !serverInfo || ranked.playerIds?.[i] === serverInfo.playerIds?.[i]);
+      const name = changes ? ranked.names?.[i] ?? displayName(i) : displayName(i);
+      return `<tr><td class="score-player">${esc(name)}${mine ? " · ты" : ""}${rating}</td><td>${table.bids[i] ?? "—"}</td><td>${table.tricks[i]}</td><td>${table.scores[i]}${table.delta.length ? ` (${table.delta[i] > 0 ? "+" : ""}${table.delta[i]})` : ""}</td></tr>`;
     }).join("")}</tbody></table>`;
   }
   function scoreHistory() {
@@ -2492,7 +2538,8 @@
         if (g.phase === "over") {
           if (mode === "tournament") detail = "Результат учтён в серии. Турнирные очки начисляются после определения всех мест.";
           else if (g.ratingChanges) {
-            const own = seat === null ? null : g.ratingChanges[seat];
+            const own = seat !== null && (!serverInfo || ranked.playerIds?.[seat] === serverInfo.playerIds?.[seat])
+              ? g.ratingChanges[seat] : null;
             detail = own ? `Твой рейтинг ${own.before} → ${own.after} (${signedRating(own.delta)})` : "Изменения рейтинга — в таблице счёта.";
           }
           if (managesTable()) choices = button("advance", "Следующая игра");
@@ -2610,7 +2657,7 @@
       <div class="game-sidebar">
         ${statusMarkup()}
         <div class="turn-area">
-        <div class="controls${g.pause ? " paused" : ""}">${controls(g)}${confirmation}</div>
+        ${substitutionMarkup()}<div class="controls${g.pause ? " paused" : ""}">${controls(g)}${confirmation}</div>
         ${g.dice && !watchingRoom ? tools : ""}</div>
         ${room && seat !== null ? '<div class="reaction-dock" id="reactionDock"></div>' : ""}
         ${["result","over"].includes(g.phase) ? `<div class="game-result">${scoreTable(g)}</div>` : ""}</div></section>`;

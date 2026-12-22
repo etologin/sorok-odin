@@ -197,7 +197,10 @@ const RoomAccounts = (() => {
     },
     async leaders() {return (await call("/leaders", undefined, false)).players;},
     async playerProfile(id) {return (await call("/players/" + encodeURIComponent(id), undefined, false)).profile;},
-    matchHistory(after) {return call("/me/matches" + (after ? "?after=" + encodeURIComponent(after) : ""));},
+    matchHistory(after, playerId) {
+      const path = playerId ? "/players/" + encodeURIComponent(playerId) + "/matches" : "/me/matches";
+      return call(path + (after ? "?after=" + encodeURIComponent(after) : ""), undefined, !playerId);
+    },
     statistics() {return call("/statistics", undefined, false);},
     async tournamentLeaders() {return (await call("/tournaments/leaders", undefined, false)).players;},
     async tournaments(mine = false) {
@@ -226,7 +229,7 @@ const RoomAccounts = (() => {
     roomNotifications(room, body) {return call("/rooms/" + room + "/notifications", body, false);},
     async room(room, body, keepalive = false) {
       const path = "/rooms/" + room;
-      const authenticated = ["create", "join", "account"].includes(body.kind);
+      const authenticated = ["create", "join", "account", "substitute-offer", "substitute-answer"].includes(body.kind);
       const session = token;
       try {return await call(path, body, authenticated, {keepalive});}
       catch (error) {

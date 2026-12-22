@@ -537,6 +537,106 @@ test("four verified seats keep rating enabled when seated players are away at th
   } finally {database.close();}
 });
 
+test("a seated account can rejoin after leaving and an explicit spectator stays outside the ranked seats", async t => {
+  const {serveRoom} = await import("../accounts/rooms.mjs");
+  const room = "987654", database = roomDatabase();
+  t.after(() => database.close());
+  const verified = ["First","Second","Third","Fourth"];
+  const add = database.db.prepare("INSERT INTO accounts(id,login,login_key,salt,password_hash) VALUES (?,?,?,'','')");
+  const send = (kind, token, id, fields = {}) => serveRoom(database, room, {kind,name:id,...fields}, token, {id});
+  for (const [i,id] of verified.entries()) {
+    add.run(id,id,id.toLowerCase());
+    await send(i ? "join" : "create", id, id);
+  }
+  await send("settings","First","First",{seating:"choose"});
+  const started = await send("start","First","First");
+  assert.ok(started.rankedId);
+  const left = await send("leave","Second","Second");
+  assert.equal(left.online[1],false);
+  const watch = await send("join","explicit-viewer","Second",{watch:true,reclaim:false});
+  assert.equal(watch.seat,null);
+  assert.equal(watch.online[1],false);
+  const rejoined = await send("join","new-token","Second",{watch:true,reclaim:true});
+  assert.equal(rejoined.seat,1);
+  assert.equal(rejoined.online[1],true);
+  assert.equal(rejoined.playerIds[1],"Second");
+  assert.equal((await send("sync","explicit-viewer","Second")).seat,null);
+});
+
+test("a confirmed ranked substitution grants the hand and moves to the spectator, and credits the original roster", async t => {
+  const {serveRoom} = await import("../accounts/rooms.mjs");
+  const {default:worker} = await import("../accounts/worker.mjs");
+  const room = "987655", database = roomDatabase();
+  t.after(() => database.close());
+  const players = ["First","Second","Third","Fourth","Viewer"];
+  const tokens = players.map((_,i) => String(i+1).repeat(64));
+  const add = database.db.prepare("INSERT INTO accounts(id,login,login_key,salt,password_hash) VALUES (?,?,?,'','')");
+  const authorize = database.db.prepare("INSERT INTO sessions(token_hash,account_id,expires_at) VALUES (?,?,?)");
+  const send = (kind, player, fields = {}) => serveRoom(database, room, {kind,name:player,...fields}, player, {id:player});
+  for (const [i,id] of players.entries()) {
+    add.run(id,id,id.toLowerCase());
+    authorize.run(createHash("sha256").update(tokens[i]).digest("hex"),id,Date.now()+60000);
+    await send(i ? "join" : "create",id,{watch:i === 4});
+  }
+  await send("settings","First",{seating:"choose"});
+  const started = await send("start","First");
+  const id = started.rankedId;
+  const game = require("../game.js").deal(null,0);
+  const choose = database.db.prepare("UPDATE ranked_matches SET game=? WHERE id=?");
+  choose.run(JSON.stringify(game),id);
+  const origin = "https://game.test", env = {GAME_ORIGIN:origin, DB:database};
+  function match(i, body) {
+    return worker.fetch(new Request(origin+"/matches/"+id,{method:body ? "POST" : "GET",
+      headers:{Origin:origin,Authorization:"Bearer "+tokens[i],"Content-Type":"application/json"},
+      body:body ? JSON.stringify(body) : undefined}),env,{});
+  }
+  const offered = await send("substitute-offer","Viewer",{seat:1});
+  assert.equal(offered.substitution.incoming,false);
+  assert.equal((await (await match(4)).json()).state.hand.length,0);
+  assert.equal((await send("substitute-answer","Third",{id:offered.substitution.id,accept:true})).status,409);
+  const owner = await send("sync","Second");
+  assert.equal(owner.substitution.from,"Viewer");
+  const accepted = await send("substitute-answer","Second",{id:owner.substitution.id,accept:true});
+  assert.equal(accepted.seat,null);
+  assert.equal(accepted.players[1],"Viewer");
+  assert.equal((await send("join","Second",{watch:true,reclaim:true})).seat,null);
+  const replacement = await (await match(4)).json();
+  assert.equal(replacement.seat,1);
+  assert.deepEqual(replacement.state.hand,game.hands[1]);
+  assert.equal((await (await match(1)).json()).state.hand.length,0);
+  assert.equal((await match(1,{type:"trump",value:"s",version:replacement.version})).status,403);
+  assert.equal((await (await match(4,{type:"trump",value:"s",version:replacement.version})).json()).state.trump,"s");
+  database.db.prepare("UPDATE ranked_matches SET winner=1,game=json_set(game,'$.phase','over') WHERE id=?").run(id);
+  const balances = database.db.prepare("SELECT id,rating FROM accounts").all();
+  assert.equal(balances.find(row => row.id === "Second").rating,1025);
+  assert.equal(balances.find(row => row.id === "Viewer").rating,1000);
+});
+
+test("a guest can replace a consenting player in an unrated game without resetting its hand", async t => {
+  const {serveRoom} = await import("../accounts/rooms.mjs");
+  const database = roomDatabase(), room = "987656";
+  t.after(() => database.close());
+  const call = (kind, key, fields = {}) => serveRoom(database, room, {kind,name:key,...fields}, key, null);
+  await call("create","Host");
+  await call("join","Player");
+  await call("join","Viewer",{watch:true});
+  const Game = require("../game.js");
+  const game = Game.deal(null,0);
+  database.db.prepare("UPDATE server_rooms SET state=json_set(state,'$.game',json(?)),phase='playing' WHERE room=?")
+    .run(JSON.stringify(game),room);
+  const offer = await call("substitute-offer","Viewer",{seat:1});
+  assert.ok(offer.substitution.id);
+  const declined = await call("substitute-answer","Player",{id:offer.substitution.id,accept:false});
+  assert.equal(declined.seat,1);
+  const requested = await call("substitute-offer","Viewer",{seat:1});
+  assert.equal((await call("substitute-answer","Player",{id:requested.substitution.id,accept:true})).seat,null);
+  const substitute = await call("sync","Viewer");
+  assert.equal(substitute.seat,1);
+  assert.deepEqual(substitute.state.hand,game.hands[1]);
+  assert.equal(substitute.state.number,game.number);
+  assert.equal(substitute.rankedId,null);
+});
+
 test("a reported result credits the four accounts once without inventing played rounds", () => {
   const database = roomDatabase();
   const {db} = database;

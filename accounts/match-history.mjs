@@ -1,6 +1,6 @@
 const pageSize = 20;
 
-export async function personalMatchHistory(db, accountId, after) {
+export async function rankedMatchHistory(db, accountId, after) {
   let cursor;
   if (after !== null) {
     try { cursor = JSON.parse(after); } catch {}

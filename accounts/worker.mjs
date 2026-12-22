@@ -1,5 +1,5 @@
 import {playerStatistics} from "./statistics.mjs";
-import {personalMatchHistory} from "./match-history.mjs";
+import {rankedMatchHistory} from "./match-history.mjs";
 import Game from "../game.js";
 import {stickerImage, stickerLibrary} from "./stickers.mjs";
 import {createTournament, listTournamentHistory, listTournamentLeaders, listTournaments, manageTournament, readTournament, settleTournament} from "./tournaments.mjs";
@@ -158,7 +158,9 @@ async function restoreMatch(db, id, account, room) {
     (id, room, host_seat, roster, names, game, version, collect_at, winner)
     SELECT id, room, host_seat, roster, names, game, version + 1, collect_at, winner
     FROM ranked_match_checkpoints
-    WHERE id = ? AND saved_at > ? AND EXISTS (SELECT 1 FROM json_each(roster) WHERE value = ?)
+    WHERE id = ? AND saved_at > ? AND EXISTS (
+      SELECT 1 FROM json_each(coalesce(json_extract(game, '$.seatControllers'), roster)) WHERE value = ?
+    )
       AND (? IS NULL OR room = ?)
     ON CONFLICT(id) DO NOTHING RETURNING *`).bind(id, Date.now() - checkpointTtl, account.id, room ?? null, room ?? null).first();
   return restored ?? await getMatch(db, id);
@@ -183,6 +185,7 @@ function timedPhase(game) {
 
 async function matchView(db, match, game, seat, names) {
   const state = Game.view(game, seat);
+  delete state.seatControllers;
   if (state.phase === "over" && roomPattern.test(match.room)) {
     const receipt = await db.prepare("SELECT balances FROM match_rating_changes WHERE match_id = ?").bind(match.id).first();
     if (receipt) state.ratingChanges = JSON.parse(receipt.balances).map(([before, after]) => ({before, after, delta:after - before}));
@@ -190,17 +193,21 @@ async function matchView(db, match, game, seat, names) {
   return {seat, version:match.version, hostSeat:match.host_seat, players:names, playerIds:JSON.parse(match.roster), serverTime:Date.now(), state};
 }
 
+function controllingSeat(match, game, account) {
+  const i = (game.seatControllers ?? JSON.parse(match.roster)).indexOf(account?.id);
+  return i < 0 ? null : i;
+}
+
 async function readMatch(db, match, account, body, changed, sendPush) {
   const names = JSON.parse(match.names);
-  const index = JSON.parse(match.roster).indexOf(account?.id);
-  const seat = index < 0 ? null : index;
   const game = JSON.parse(match.game);
+  const seat = controllingSeat(match, game, account);
   if (body && seat === null) throw new ApiError(403, "Ты смотришь эту партию как зритель.");
   if (seat !== null && timedPhase(game) && match.collect_at <= Date.now()) {
     if (game.phase === "roll-result") Game.finishDice(game);
     else Game.collect(game, names);
     if (await matchUpdate(db, match, game)) {match.version++; changed(match.room);}
-    else return latestView(db, match.id, seat, names);
+    else return latestView(db, match.id, account, names);
     return matchView(db, match, game, seat, names);
   }
   if (!body || body.version !== match.version || game.phase === "over") return matchView(db, match, game, seat, names);
@@ -213,6 +220,7 @@ async function readMatch(db, match, account, body, changed, sendPush) {
     game.pause = null;
   } else if (body.type === "advance" && !game.pause && ["redeal", "result"].includes(game.phase)) {
     updated = Game.deal(game);
+    if (game.seatControllers) updated.seatControllers = game.seatControllers;
   } else {
     if (!Game.act(game, seat, body)) return matchView(db, match, game, seat, names);
     if (body.type === "trump") game.trumpBy = names[seat];
@@ -225,12 +233,13 @@ async function readMatch(db, match, account, body, changed, sendPush) {
     }
     return matchView(db, match, updated, seat, names);
   }
-  return latestView(db, match.id, seat, names);
+  return latestView(db, match.id, account, names);
 }
 
-async function latestView(db, id, seat, names) {
+async function latestView(db, id, account, names) {
   const latest = await getMatch(db, id);
-  return matchView(db, latest, JSON.parse(latest.game), seat, names);
+  const game = JSON.parse(latest.game);
+  return matchView(db, latest, game, controllingSeat(latest, game, account), names);
 }
 
 async function updateTable(db, env, request, close) {
@@ -276,9 +285,13 @@ async function endpoint(request, env, path, changed, streamRoom, sendPush) {
     const body = await jsonBody(request, 8192);
     if (typeof body.token !== "string" || !idPattern.test(body.token)) throw new ApiError(400, "Не удалось войти за стол.");
     const identity = await tokenHash(body.token);
-    const account = ["create", "join", "account"].includes(body.kind) ? await authorize(request, db, false) : null;
+    const account = ["create", "join", "account", "substitute-offer", "substitute-answer"].includes(body.kind)
+      ? await authorize(request, db, false) : null;
     if (body.kind === "create" || body.kind === "join") await rateLimit(env.ROOM_LIMIT, "rooms:" + (request.headers.get("CF-Connecting-IP") || "unknown"));
-    return serveRoom(db, serverRoom[1], body, identity, account, () => changed(path), sendPush);
+    return serveRoom(db, serverRoom[1], body, identity, account, match => {
+      changed(path);
+      if (match) changed("/matches/" + match);
+    }, sendPush);
   }
   if (method === "GET" && path === "/tournaments/leaders") return listTournamentLeaders(db);
   if (method === "GET" && ["/tournaments", "/tournaments/history"].includes(path)) {
@@ -353,8 +366,16 @@ async function endpoint(request, env, path, changed, streamRoom, sendPush) {
     return {players:results};
   }
   if (method === "GET" && path === "/statistics") return playerStatistics(db);
-  if (method === "GET" && path.startsWith("/players/") && idPattern.test(path.slice(9))) {
-    const player = await profile(db, path.slice(9));
+  const playerRoute = path.match(/^\/players\/([0-9a-f-]+)(\/matches)?$/);
+  if (method === "GET" && playerRoute && idPattern.test(playerRoute[1])) {
+    const [, id, history] = playerRoute;
+    if (history) {
+      if (!await db.prepare("SELECT 1 FROM accounts WHERE id = ?").bind(id).first()) {
+        throw new ApiError(404, "Профиль игрока не найден.");
+      }
+      return rankedMatchHistory(db, id, new URL(request.url).searchParams.get("after"));
+    }
+    const player = await profile(db, id);
     if (!player) throw new ApiError(404, "Профиль игрока не найден.");
     return {profile:player};
   }
@@ -369,11 +390,11 @@ async function endpoint(request, env, path, changed, streamRoom, sendPush) {
     if (method !== "POST" || roster[match.host_seat] !== account.id) throw new ApiError(403, "Доступно ведущему.");
     const {ticket} = await jsonBody(request);
     const player = await ticketFor(db, match.room, ticket);
-    return {seat:roster.indexOf(player?.id)};
+    return {seat:controllingSeat(match, JSON.parse(match.game), player) ?? -1};
   }
   const account = await authorize(request, db);
   if (method === "GET" && path === "/me/matches") {
-    return personalMatchHistory(db, account.id, new URL(request.url).searchParams.get("after"));
+    return rankedMatchHistory(db, account.id, new URL(request.url).searchParams.get("after"));
   }
   if (method === "GET" && path === "/me") return {profile:await profile(db, account.id)};
   if (method === "POST" && path === "/me") {
