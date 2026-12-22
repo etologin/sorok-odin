@@ -27,13 +27,14 @@ const FortyOne = (() => {
     do {crypto.getRandomValues(byte);} while (byte[0] >= limit);
     return byte[0] % max;
   }
-  function seatOrder(occupied) {
+  function seatOrder(occupied, high = null) {
     const seats = [0, 1, 2, 3], choices = [];
     const full = occupied.every(Boolean);
     for (const first of seats) for (const second of seats) {
       if (first === second) continue;
       const [a, b] = seats.filter(i => i !== first && i !== second);
       for (const order of [[first, second, a, b], [first, second, b, a]]) {
+        if (high && high.includes(order[0]) !== high.includes(order[2])) continue;
         // Everyone sees their own avatar at the bottom. Rotating a full table looks identical.
         const changed = full ? order.some((old, i) => old !== (first + i) % 4)
           : order.some((old, i) => occupied[old] !== occupied[i]);
@@ -41,6 +42,26 @@ const FortyOne = (() => {
       }
     }
     return choices.length ? choices[randomBelow(choices.length)] : seats;
+  }
+  function startSeatDraw() {
+    const contenders = [0,1,2,3];
+    return {stock:shuffle(deck), cards:[null,null,null,null], contenders, waiting:[...contenders], high:[], round:1};
+  }
+  function drawSeatCard(draw, seat) {
+    if (!draw.waiting.includes(seat)) return;
+    if (!draw.stock.length) draw.stock = shuffle(deck.filter(card => !draw.cards.includes(card)));
+    draw.cards[seat] = draw.stock.pop();
+    draw.waiting = draw.waiting.filter(i => i !== seat);
+    if (draw.waiting.length) return;
+    const needed = 2 - draw.high.length;
+    const order = [...draw.contenders].sort((a, b) => rank(draw.cards[b]) - rank(draw.cards[a]));
+    const boundary = rank(draw.cards[order[needed - 1]]);
+    if (boundary === rank(draw.cards[order[needed]])) {
+      draw.high.push(...order.filter(i => rank(draw.cards[i]) > boundary));
+      draw.contenders = order.filter(i => rank(draw.cards[i]) === boundary);
+      draw.waiting = [...draw.contenders];
+      draw.round++;
+    } else draw.high.push(...order.slice(0, needed));
   }
   function round(old, dealer, hands) {
     return { hands, dealer, startedAt:old ? old.startedAt : Date.now(), turn: dealer === null ? null : next(dealer), phase: "trump", trump: null,
@@ -69,7 +90,7 @@ const FortyOne = (() => {
   function finishDice(g) {
     if (g.pause || g.phase !== "roll-result") return;
     const leaders = diceLeaders(g.dice);
-    if (leaders.length === 1) Object.assign(g, deal(null, leaders[0]), {dice:null, scores:g.scores, startedAt:g.startedAt});
+    if (leaders.length === 1) Object.assign(g, deal(null, (leaders[0] + 3) % 4), {dice:null, scores:g.scores, startedAt:g.startedAt});
     else {
       g.turn = leaders[0];
       g.phase = "roll";
@@ -195,7 +216,7 @@ const FortyOne = (() => {
     return {...rest, pause: g.pause ?? null, hand: seat === null ? [] : [...hands[seat]].sort(compareCards),
       counts: hands.map(h => h.length), ...(revealed ? {revealedHands:hands.map(hand => [...hand])} : {})};
   }
-  return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, compareCards, shuffle, seatOrder, deal, startDice, diceLeaders, diceResultDelay, trickDisplayDelay,
+  return {suits, symbols, suitNames, deck, suit, rank, face, value, minBid, compareCards, shuffle, seatOrder, startSeatDraw, drawSeatCard, deal, startDice, diceLeaders, diceResultDelay, trickDisplayDelay,
     finishDice, legal, winner, act, collect, matchWinner, cutStats, cutSound, view};
 })();
 if (typeof module !== "undefined") module.exports = FortyOne;

@@ -29,3 +29,35 @@ test("random seating moves people even when several empty places are indistingui
   }
   assert.deepEqual(Game.seatOrder([null,null,null,null]), [0,1,2,3]);
 });
+
+function seatDraw(cards) {
+  const draw = Game.startSeatDraw();
+  draw.stock = [...cards].reverse();
+  for (let i = 0; i < 4; i++) Game.drawSeatCard(draw, i);
+  return draw;
+}
+
+test("only a tie across the pair boundary requires new cards", () => {
+  const settled = seatDraw(["c14","h14","s2","d2"]);
+  assert.deepEqual(settled.high,[0,1]);
+  assert.deepEqual(settled.waiting,[]);
+  const draw = seatDraw(["c14","h7","s7","d2","h3","c5","h6"]);
+  assert.deepEqual(draw.waiting,[1,2]);
+  assert.deepEqual(draw.cards,["c14","h7","s7","d2"]);
+  Game.drawSeatCard(draw, 0);
+  Game.drawSeatCard(draw, 1);
+  Game.drawSeatCard(draw, 2);
+  assert.deepEqual(draw.high,[0,2]);
+  assert.deepEqual(draw.cards,["c14","h3","c5","d2"]);
+  const order = Game.seatOrder(["A","B","C","D"], draw.high);
+  assert.equal((order.indexOf(0) + 2) % 4, order.indexOf(2));
+});
+
+test("a three-way boundary tie redraws only the tied players", () => {
+  const draw = seatDraw(["c14","h7","s7","d7","d5","h3","c5","s6","h2"]);
+  assert.deepEqual(draw.waiting,[1,2,3]);
+  for (const seat of [...draw.waiting]) Game.drawSeatCard(draw,seat);
+  assert.deepEqual(draw.waiting,[1,3]);
+  for (const seat of [...draw.waiting]) Game.drawSeatCard(draw,seat);
+  assert.deepEqual(draw.high,[0,1]);
+});

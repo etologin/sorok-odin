@@ -72,6 +72,26 @@ function botSeats(state) {
   return state.bots && !state.match ? seats.filter(i => state.seats[i] === null) : [];
 }
 
+function drawForBots(state, now) {
+  const draw = state.seatDraw;
+  let bot;
+  while ((bot = draw.waiting.find(i => state.seats[i] === null)) !== undefined) Game.drawSeatCard(draw, bot);
+  if (!draw.waiting.length) draw.endsAt = now + Game.diceResultDelay;
+  touch(state, now);
+}
+
+function launchGame(state, now, rated, order = seats) {
+  state.seats = order.map(i => state.seats[i]);
+  if (state.startScores) state.startScores = order.map(i => state.startScores[i]);
+  state.reseating = false;
+  state.swap = null;
+  state.seatDraw = null;
+  if (rated) state.match = crypto.randomUUID();
+  else state.game = Game.startDice(state.startScores);
+  touch(state, now);
+  if (rated) return state.seats.map(id => state.members[id].account);
+}
+
 function tick(state, now) {
   const game = state.game;
   if (!game || game.pause || state.due > now || !seats.some(i => awakeSeat(state, i, now))) return false;
@@ -100,15 +120,19 @@ function view(state, key, now) {
       mic:previous?.mic || m.voice && m.mic, listening:previous?.listening || m.voice && m.listening});
   }
   const bots = botSeats(state);
+  const draw = state.seatDraw;
   return {seat, hostSeat:hostSeat(state), manages:canManage(state, key, now), owner:state.owner === key,
     title:state.members[state.owner].name, seating:state.seating, revision:state.revision, chat:state.chat, chatTime:now,
     announcement:state.announcement || null, notifyStartAvailableAt:notifyAvailableAt(state,key),
     players:state.seats.map(id => state.members[id]?.name ?? null),
     seatNames:state.seats.map(id => state.members[id]?.name ?? null), avatars:state.seats.map(id => state.members[id]?.avatar ?? null),
-    online:seats.map(i => awakeSeat(state, i, now)), free:seats.filter(i => state.seats[i] === null), bots,
+    online:seats.map(i => awakeSeat(state, i, now)), free:draw ? [] : seats.filter(i => state.seats[i] === null), bots,
     accountSeats:state.seats.map(id => Boolean(state.members[id]?.account)),
+    playerIds:state.seats.map(id => state.members[id]?.account ?? null),
     watchers:[...watchers.values()], voice, botsEnabled:state.bots, reseating:state.reseating,
     seatSwap:state.swap, cardPreview:state.preview, rankedId:state.match, rated:state.rated !== false,
+    seatDraw:draw ? {id:draw.id, round:draw.round, waiting:draw.waiting, cards:draw.cards,
+      high:draw.endsAt ? draw.high : null, endsAt:draw.endsAt || null} : null,
     startScores:state.startScores ?? [0,0,0,0],
     state:state.game ? Game.view(state.game, seat) : null};
 }
@@ -183,7 +207,7 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
         if (Object.keys(state.members).length >= 24) return error(409, "Стол заполнен.");
         member = state.members[key] = memberOf(body, account, now);
       }
-      if (!body.watch && !state.match && !state.seats.includes(key) && (state.game || state.seating === "random")) {
+      if (!body.watch && !state.match && !state.seatDraw && !state.seats.includes(key) && (state.game || state.seating === "random")) {
         const empty = state.seats.indexOf(null);
         if (empty >= 0) state.seats[empty] = key;
       }
@@ -229,14 +253,14 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
       if (member.account) state.notifyCooldowns[member.account] = now + 60_000;
       state.announcement = {id:crypto.randomUUID(),room:code,kind:"started",at:now,name:member.name};
     } else if (kind === "custom") {
-      if (key !== state.owner || game || state.match) return error(403, "Настройки доступны ведущему до начала партии.");
+      if (key !== state.owner || game || state.match || state.seatDraw) return error(403, "Настройки доступны ведущему до начала партии.");
       if (typeof body.rated !== "boolean" || !Array.isArray(body.scores) || body.scores.length !== 4 ||
           body.scores.some(score => !Number.isInteger(score) || score < -999 || score > 40)) {
         return error(400, "Начальный счёт каждого игрока должен быть целым числом от −999 до 40.");
       }
       state.rated = body.rated;
       state.startScores = body.scores;
-    } else if (kind === "start" && !game && !state.match && manager && player >= 0) {
+    } else if (kind === "start" && !game && !state.match && !state.seatDraw && manager && player >= 0) {
       const full = occupancy(state) === seats.length;
       if (!full && !state.bots) return error(409, "Для старта нужны четыре игрока или включённые боты.");
       const useRating = full && state.rated !== false;
@@ -245,17 +269,16 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
         if (!ids.every(Boolean) || new Set(ids).size !== 4) return error(409, "Для рейтинга нужны четыре разных аккаунта.");
       }
       if (state.seating === "random") {
-        const order = Game.seatOrder(state.seats);
-        state.seats = order.map(i => state.seats[i]);
-        if (state.startScores) state.startScores = order.map(i => state.startScores[i]);
+        state.seatDraw = {...Game.startSeatDraw(), id:crypto.randomUUID(), rated:useRating};
+        state.swap = null;
+        drawForBots(state, now);
+      } else ranked = launchGame(state, now, useRating);
+    } else if (kind === "draw-seat" && player >= 0 && state.seatDraw?.id === body.id) {
+      const draw = state.seatDraw;
+      if (draw.round === body.round && draw.waiting.includes(player)) {
+        Game.drawSeatCard(draw, player);
+        drawForBots(state, now);
       }
-      state.reseating = false;
-      state.swap = null;
-      if (useRating) {
-        state.match = crypto.randomUUID();
-        ranked = state.seats.map(id => state.members[id].account);
-      } else state.game = Game.startDice(state.startScores);
-      touch(state, now);
     } else if (kind === "action" && player >= 0 && game) {
       if (body.revision !== state.revision || !move(state, player, body.action, now)) {
         rejected = "Ход уже изменился или эта карта недоступна.";
@@ -282,19 +305,22 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
       if (state.match && player >= 0) {member.left = true; member.voice = false;}
       else {
         member.left = true;
-        if (player >= 0) state.seats[player] = null;
+        if (player >= 0) {
+          state.seats[player] = null;
+          if (state.seatDraw) {state.seatDraw = null; touch(state, now);}
+        }
         if (state.swap?.from === player || state.swap?.to === player) state.swap = null;
         if (game?.pause?.seat === player) {game.pause = null; touch(state, now);}
         if (key !== state.owner) delete state.members[key];
       }
-    } else if (kind === "settings" && manager) {
+    } else if (kind === "settings" && manager && !state.seatDraw) {
       if (typeof body.bots === "boolean") state.bots = body.bots;
       if (!game && !state.match && ["choose", "random"].includes(body.seating)) {state.seating = body.seating; state.swap = null;}
-    } else if (player < 0 && !state.match && (kind === "take-seat" || kind === "choose-seat")) {
+    } else if (player < 0 && !state.match && !state.seatDraw && (kind === "take-seat" || kind === "choose-seat")) {
       const target = kind === "choose-seat" ? body.seat : state.seats.indexOf(null);
       if (seats.includes(target) && state.seats[target] === null) state.seats[target] = key;
       else rejected = "Место уже недоступно. Выбери другое место.";
-    } else if (kind === "choose-seat" && !body.sit && !game && !state.match && seats.includes(body.seat)) {
+    } else if (kind === "choose-seat" && !body.sit && !game && !state.match && !state.seatDraw && seats.includes(body.seat)) {
       if (state.seats[body.seat] === null) {
         if (player >= 0) state.seats[player] = null;
         state.seats[body.seat] = key;
@@ -326,9 +352,21 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
       }
     }
     if (kind === "account" || kind === "join") {
+      const previousAccount = member.account;
       member.account = account?.id ?? null;
       if (account?.name) member.name = account.name;
       if (account?.avatar) member.avatar = account.avatar;
+      if (player >= 0 && state.seatDraw?.rated && previousAccount !== member.account) {
+        state.seatDraw = null;
+        touch(state, now);
+        rejected = "Аккаунт за столом изменился. Начните жеребьёвку заново.";
+      }
+    }
+    const draw = state.seatDraw;
+    const startsAfterDraw = draw?.endsAt && draw.endsAt <= now;
+    if (startsAfterDraw) {
+      ranked = launchGame(state, now, draw.rated, Game.seatOrder(state.seats, draw.high));
+      dirty = true;
     }
     const advanced = (kind !== "action" || rejected) && tick(state, now);
     if (!(dirty || advanced) || await write(db, row, state, now, ranked, kind === "leave" ? key : null)) {
@@ -337,7 +375,7 @@ export async function serveRoom(db, code, body, key, account, changed = () => {}
         sendPush(code,{kind:wasPaused && !state.game.pause ? "resumed" : "full",id:crypto.randomUUID(),at:now},
           {key,account:member.account},state);
       }
-      if (advanced || cameOnline || kind !== "sync") changed();
+      if (advanced || cameOnline || startsAfterDraw || kind !== "sync") changed();
       return {...view(state, key, now), notice:rejected};
     }
   }

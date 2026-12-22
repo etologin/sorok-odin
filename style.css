@@ -702,6 +702,10 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .spectator-reaction .sticker-card b { font-size: 15px; }
 .spectator-reaction .sticker-card small { font-size: 6px; }
 .seat-avatar { position: relative; display: inline-flex; flex: 0 0 auto; }
+.seat-profile { display:inline-flex; padding:0; border:0; border-radius:50%; background:transparent; }
+.seat-profile:hover .avatar { border-color:var(--gold); }
+.seat-draw-card { width:32px; height:44px; margin:0; font-size:26px; flex:0 0 auto; }
+.seat-draw-pairs strong { color:var(--gold); }
 .avatar-reaction {
   position: absolute;
   top: 50%;
@@ -728,6 +732,7 @@ img.crying-emoji { width: min(94cqw, 680px); max-height: 90cqh; object-fit: cont
 .avatar-reaction .sticker-card b { font-size: 24px; }
 .avatar-reaction .sticker-card small { font-size: 8px; }
 .avatar-afk {
+  pointer-events: none;
   position: absolute;
   left: 50%;
   bottom: -3px;

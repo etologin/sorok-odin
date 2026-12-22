@@ -164,7 +164,7 @@
     more.onclick = load;
     load();
   }
-  function openStatistics() {
+  function openStatistics(login) {
     showModal(`<h2>Статистика игроков</h2><div class="stats-nav" role="group" aria-label="Вид статистики">
       <button id="showPlayers" class="secondary" aria-pressed="true">Игроки</button>
       <button id="showPairs" class="secondary" aria-pressed="false">Связки</button></div>
@@ -216,7 +216,11 @@
         panel.textContent = "Статистика появится после первой рейтинговой раздачи.";
         return;
       }
-      const selected = $("statsPlayer")?.value ?? A.profile?.login;
+      const selected = $("statsPlayer")?.value ?? login ?? A.profile?.login;
+      if (login && !players.some(player => player.login === login)) {
+        panel.textContent = "Статистика этого игрока появится после первой рейтинговой раздачи.";
+        return;
+      }
       const expanded = panel.querySelector(".stats-rules")?.open;
       const awardsOpen = panel.querySelector(".stats-awards")?.open;
       const awards = Object.entries(titles).flatMap(([id, title]) => players.filter(player => player.titles.includes(id))
@@ -274,6 +278,31 @@
     return `<div><dt>Рейтинг Эло</dt><dd>${profile.rating}</dd></div><div><dt>Победы</dt><dd>${profile.wins}</dd></div>
       <div><dt>Поражения</dt><dd>${profile.losses}</dd></div>${profile.place ? `<div><dt>Место</dt><dd>${profile.place}</dd></div>` : ""}`;
   }
+  function openSeatProfile(i) {
+    if (i === seat && A.profile) {
+      openAccount();
+      refreshAccountOverview();
+      return;
+    }
+    const id = (ranked?.playerIds ?? serverInfo?.playerIds)?.[i];
+    const title = (name, avatar) => `<div class="account-player">${avatarMarkup(avatar)}<h2>${esc(name)}</h2></div>`;
+    const heading = title(displayName(i), seatAvatars[i]);
+    if (!id) {
+      showModal(`${heading}<p class="muted">Игрок за столом</p>`);
+      return;
+    }
+    showModal(`<div id="seatProfileDetails">${heading}</div>${resultsControls}`);
+    watchResults("profile", () => A.playerProfile(id), profile => {
+      $("seatProfileDetails").innerHTML = `${title(profile.name || profile.login, profile.avatar)}
+        <dl class="account-stats">${accountResults(profile)}</dl>
+        <div class="actions">${button("seatProfileStats","Статистика и звания","secondary")}</div>`;
+      on("seatProfileStats", () => openStatistics(profile.login));
+    });
+  }
+  screen.addEventListener("click", event => {
+    const control = event.target.closest("[data-seat-profile]");
+    if (control) openSeatProfile(Number(control.dataset.seatProfile));
+  });
   function paintAccount() {
     const control = $("account");
     control.hidden = !A.enabled;
@@ -311,7 +340,7 @@
       on("profileSettings", openProfileSettings);
       on("profileLeaders", () => openLeaders());
       on("profileMatches", openMatchHistory);
-      on("profileStatistics", openStatistics);
+      on("profileStatistics", () => openStatistics());
       on("profileStickers", () => openStickers("personal"));
       on("refreshProfileStats", refreshAccountOverview);
       on("signOut", async () => {
@@ -502,7 +531,7 @@
     on("friends", () => setup());
     on("resumeTable", () => {if (saved.length === 1) reopenTable(saved[0]); else setup();});
     on("leaders", () => openLeaders());
-    on("statistics", openStatistics);
+    on("statistics", () => openStatistics());
     on("tournaments", () => showTournaments());
     if (message) showModal(`<h2>Комната закрыта</h2><p>${esc(message)}</p>`);
   }
@@ -738,12 +767,15 @@
     return `<span class="avatar avatar-${key}" aria-hidden="true">${avatarIcons[key][0]}</span>`;
   }
   function avatarForSeat(i, showReaction = false) {
-    const art = avatarMarkup(ranked || players[i] || !isBot(i, state) && seatNames[i] ? seatAvatars[i] : botAvatars[i]);
+    const human = ranked || players[i] || !isBot(i, state) && seatNames[i];
+    const art = avatarMarkup(human ? seatAvatars[i] : botAvatars[i]);
+    const portrait = human ? `<button class="seat-profile" type="button" id="seatProfile${i}" data-seat-profile="${i}" aria-haspopup="dialog"
+      aria-label="Профиль игрока ${esc(displayName(i))}">${art}</button>` : art;
     const away = serverInfo ? Boolean(serverInfo.seatNames[i]) && !serverInfo.online[i]
       : !players[i] && (awayUntil[i] || 0) > Date.now();
     const badge = away ? '<span class="avatar-afk" role="img" aria-label="Игрок отошёл" title="Игрок отошёл">AFK</span>' : "";
     const effect = showReaction ? `<span class="avatar-reaction" id="avatarReaction${i}" data-avatar-reaction="${i}" aria-hidden="true"></span>` : "";
-    return `<span class="seat-avatar">${art}${effect}${badge}</span>`;
+    return `<span class="seat-avatar">${portrait}${effect}${badge}</span>`;
   }
   async function makeAvatarPhoto(file) {
     if (file.size > 20 * 1024 * 1024) throw new Error("Выбери фото до 20 МБ.");
@@ -997,7 +1029,7 @@
         waitingForState = false;
         if (message.notice) automaticTurn = undefined;
         if (previousSeat !== seat) selectedCard = selectedDecision = null;
-        const signature = JSON.stringify([seat,revision,players,seatAvatars,seating,botsEnabled,accountSeats,reseating,seatSwap,
+        const signature = JSON.stringify([seat,revision,players,seatAvatars,seating,botsEnabled,accountSeats,reseating,seatSwap,message.seatDraw,
           serverInfo.manages,serverInfo.online,serverInfo.bots,serverInfo.free,serverInfo.rated,serverInfo.startScores,networkStatus]);
         const repaint = signature !== painted;
         painted = signature;
@@ -1428,6 +1460,7 @@
     seat = result.seat;
     hostSeat = result.hostSeat;
     match.names = result.players;
+    match.playerIds = result.playerIds;
     if (mode === "tournament") {
       players = result.players;
       seatAvatars[seat] = playerAvatar();
@@ -2069,6 +2102,34 @@
       if (network?.cloud && serverInfo?.owner && !state && !ranked && network.send({kind:"custom", rated:form.has("rated"), scores:form.getAll("score").map(Number)})) dialog.close();
     };
   }
+  function renderSeatDraw(draw) {
+    const actors = i => esc(displayName(i));
+    const names = pair => pair.map(actors).join(" и ");
+    const other = draw.high ? seats.filter(i => !draw.high.includes(i)) : [];
+    const waiting = draw.waiting.includes(seat);
+    screen.innerHTML = `<section class="panel table-lobby seat-draw">
+      <h2>Жеребьёвка картами</h2>
+      <p class="muted">${draw.high ? "Пары определены. Далее броски костей за козырь."
+        : draw.round > 1 ? "Одинаковые ранги оказались на границе. Отмеченные игроки тянут ещё раз."
+        : "Туз старший. Две старшие карты образуют одну пару, две младшие — другую."}</p>
+      <ul class="members">${seats.map(i => `<li><div class="member-profile">${avatarForSeat(i)}<div>
+        <strong>${actors(i)}${i === seat ? " · ты" : ""}</strong>
+        ${draw.waiting.includes(i) ? `<small>${draw.round > 1 ? "Тянет снова" : "Тянет карту"}</small>` : ""}
+        </div></div>${draw.cards[i] ? card(draw.cards[i],"seat-draw-card")
+          : '<span class="card-back seat-draw-card" aria-hidden="true"></span>'}</li>`).join("")}</ul>
+      ${draw.high ? `<div class="seat-draw-pairs"><p>Старшие · <strong>${names(draw.high)}</strong></p>
+        <p>Младшие · <strong>${names(other)}</strong></p></div>` : waiting
+        ? button("drawSeat", draw.round > 1 ? "Вытянуть ещё карту" : "Вытянуть карту") : ""}
+      ${statusMarkup()}
+      <div class="actions">${roomButtons()}${button("leave","Выйти из комнаты","quiet")}</div>${voicePanel()}</section>`;
+    if ($("drawSeat")) $("drawSeat").disabled = waitingForState;
+    on("drawSeat", () => {
+      if (network.send({kind:"draw-seat", id:draw.id, round:draw.round})) $("drawSeat").disabled = true;
+    });
+    on("leave", leave);
+    wireRoomButtons();
+    paintLiveRoom();
+  }
   function lobby() {
     if (screen.querySelector(".game-screen") && trickDisplay.beforeLobby()) {
       // The server has already cleared the game. Retain the four visible cards
@@ -2081,6 +2142,11 @@
     if (screen.querySelector(".game-screen")) resetTableReactions();
     trickDisplay.reset();
     const scroll = screen.querySelector(".table-lobby") ? viewport.scrollTop : 0;
+    if (serverInfo?.seatDraw) {
+      renderSeatDraw(serverInfo.seatDraw);
+      viewport.scrollTop = scroll;
+      return;
+    }
     const seatingChoice = managesTable() ? `<label>Рассадка<select id="seating">
       <option value="random" ${seating === "random" ? "selected" : ""}>Случайная</option>
       <option value="choose" ${seating === "choose" ? "selected" : ""}>Выбор мест</option></select></label>` : "";
@@ -2104,7 +2170,7 @@
       ${A.enabled ? "" : `<div><p class="muted">Код для друзей</p><span class="roomcode">${room}</span></div>`}
       <ul class="members">${seatChoices}</ul></div>
       <div class="lobby-settings">${seatingChoice}
-      <p class="muted">${seating === "random" ? "Места перемешиваются перед каждой партией." : "Места 1 и 3 играют против 2 и 4."}</p>
+      <p class="muted">${seating === "random" ? "Перед каждой партией пары определяются жеребьёвкой картами." : "Места 1 и 3 играют против 2 и 4."}</p>
       ${swapNotice}
       ${serverInfo?.owner ? button("customGame", "Своя игра", "secondary") : ""}
       <p class="muted">${managesTable() ? (botsEnabled ? "Если игроков меньше четырёх, свободные места займут боты." : "Боты выключены. За столом должно быть четверо.") : "Ждём начала партии."}</p>
@@ -2143,7 +2209,9 @@
       if (i === hostSeat) return "host";
       return players[i] || awayUntil[i] > now ? seatTokens[i] : null;
     });
-    return G.seatOrder(occupied);
+    const draw = G.startSeatDraw();
+    while (draw.waiting.length) G.drawSeatCard(draw, draw.waiting[0]);
+    return G.seatOrder(occupied, draw.high);
   }
   function applySeatOrder(source) {
     players = source.map(i => players[i]);
@@ -2316,7 +2384,7 @@
       <span aria-hidden="true">${diceFaces[roll[0] - 1]}${diceFaces[roll[1] - 1]}</span><strong>${roll[0] + roll[1]}</strong></span>`;
   }
   function showDice(dice) {
-    return `<div class="dice-board"><strong>Кости за первую раздачу</strong>
+    return `<div class="dice-board"><strong>Кости за первый козырь</strong>
       ${dice.last === null ? '<span class="dice-idle" aria-hidden="true">⚄ ⚁</span>'
         : `<small>${esc(displayName(dice.last))}</small>${diceRoll(dice.rolls[dice.last], true)}`}</div>`;
   }
@@ -2389,11 +2457,11 @@
     let title, detail = "", choices = "";
     if (g.phase === "roll") {
       title = mine ? "Брось две кости" : `${displayName(g.turn)} бросает кости`;
-      detail = g.dice.round > 1 ? "Переброска между игроками с равной суммой." : "Первым раздаёт игрок с наибольшей суммой.";
+      detail = g.dice.round > 1 ? "Переброска между игроками с равной суммой." : "Первый козырь выбирает игрок с наибольшей суммой.";
       if (mine) choices = button("rollDice", "Бросить кости");
     } else if (g.phase === "roll-result") {
       const leaders = G.diceLeaders(g.dice);
-      if (leaders.length === 1) title = `Первым раздаёт ${displayName(leaders[0])}`;
+      if (leaders.length === 1) title = `Первый козырь выбирает ${displayName(leaders[0])}`;
       else {
         title = "Ничья";
         detail = `Перебрасывают ${leaders.map(displayName).join(" и ")}.`;

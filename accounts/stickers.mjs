@@ -3,7 +3,7 @@ import {prepareStickerPlayback} from "./sticker-playback.mjs";
 const maxBytes = 10000000;
 const packBytes = 30000000;
 const chunkBytes = 1250000;
-const packItems = 12;
+const packItems = 20;
 const maxSide = 1024;
 const details = "id, name, mime, bytes";
 const error = (status, message) => Response.json({error:message}, {status});
@@ -109,7 +109,7 @@ async function saveSticker(request, db, owner) {
   }
   if (inserted.meta.changes) return Response.json({sticker:{id, name, mime, bytes:bytes.length}}, {status:201});
   const duplicate = await same.first();
-  return duplicate ? Response.json({sticker:duplicate}) : error(409, "Личный набор вмещает до 12 стикеров и 30 МБ.");
+  return duplicate ? Response.json({sticker:duplicate}) : error(409, `Личный набор вмещает до ${packItems} стикеров и 30 МБ.`);
 }
 
 export async function stickerLibrary(request, db, owner, id) {

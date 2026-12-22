@@ -189,6 +189,23 @@ function roomDatabase() {
   }};
 }
 
+async function finishRoomSeatDraw(db, code, call, snapshot) {
+  let current = snapshot;
+  for (let step = 0; current.seatDraw.waiting.length; step++) {
+    assert.ok(step < 64);
+    const {id, round, waiting} = current.seatDraw;
+    current = await call("draw-seat", current.players[waiting[0]], {id, round});
+  }
+  assert.equal(current.seatDraw.high.length, 2);
+  const higher = current.seatDraw.high.map(i => current.players[i]);
+  db.db.prepare("UPDATE server_rooms SET state=json_set(state,'$.seatDraw.endsAt',1) WHERE room=?").run(code);
+  const started = await call("sync", current.players[current.hostSeat]);
+  assert.equal(started.seatDraw, null);
+  const [first, second] = higher.map(name => started.players.indexOf(name));
+  assert.equal((first + 2) % 4, second);
+  return started;
+}
+
 for (const rated of [false, true]) {
   test(`random ${rated ? "ranked" : "bot"} rooms reseat each match once and keep player settings with their owners`, async t => {
     const {serveRoom} = await import("../accounts/rooms.mjs");
@@ -212,9 +229,11 @@ for (const rated of [false, true]) {
     await go("join","spectator",{watch:true});
     await go("voice","B",{peer:"peer-b",joined:true,mic:true,listening:true});
     const lobby = await go("custom","A",{rated,scores});
-    const [started, duplicate] = await Promise.all([go("start"),go("start")]);
-    assert.deepEqual(started.players, duplicate.players);
-    assert.equal(started.rankedId, duplicate.rankedId);
+    const [drawing, duplicate] = await Promise.all([go("start"),go("start")]);
+    assert.equal(drawing.seatDraw.id, duplicate.seatDraw.id);
+    assert.deepEqual(drawing.players, lobby.players);
+    assert.equal("stock" in drawing.seatDraw, false);
+    const started = await finishRoomSeatDraw(db, code, go, drawing);
     assert.notDeepEqual(started.players, lobby.players);
     assert.equal(started.players[started.hostSeat], "A");
     assert.equal(started.seat, started.hostSeat);
@@ -224,6 +243,7 @@ for (const rated of [false, true]) {
       const view = await go("sync",key);
       assert.equal(view.players[view.seat],key);
       assert.equal(view.avatars[view.seat],avatars[i]);
+      assert.equal(view.playerIds[view.seat],"account-" + key);
       assert.equal(view.startScores[view.seat],scores[i]);
     }
     if (rated) {
@@ -244,7 +264,7 @@ for (const rated of [false, true]) {
     const nextLobby = await go("advance");
     assert.equal(nextLobby.seating, "random");
     assert.deepEqual(nextLobby.players, started.players);
-    const next = await go("start");
+    const next = await finishRoomSeatDraw(db, code, go, await go("start"));
     assert.notDeepEqual(next.players, started.players);
     if (rated) assert.notEqual(next.rankedId, started.rankedId);
 
@@ -476,7 +496,7 @@ test("custom scores survive the dice and a full table can play without accounts 
     assert.equal((await call("custom", "owner", {rated:false, scores:[41, 0, 0, 0]})).status, 400);
     assert.equal((await call("custom", "owner", {rated:false, scores})).rated, false);
     assert.deepEqual((await call("sync", "guest-1")).startScores, scores);
-    const started = await call("start", "owner");
+    const started = await finishRoomSeatDraw(database, "445511", call, await call("start", "owner"));
     assert.equal(started.rankedId, null);
     const expected = new Map(["owner", "guest-1", "guest-2", "guest-3"].map((name, i) => [name, scores[i]]));
     assert.deepEqual(started.state.scores, started.players.map(name => expected.get(name)));
@@ -484,6 +504,8 @@ test("custom scores survive the dice and a full table can play without accounts 
       dice:{order:[0,1,2,3], rolls:[[1,1],[2,2],[6,6],[3,3]]}};
     Game.finishDice(game);
     assert.equal(game.phase, "trump");
+    assert.equal(game.turn, 2);
+    assert.equal(game.dealer, 1);
     assert.deepEqual(game.scores, started.state.scores);
     assert.equal((await call("custom", "owner", {rated:true, scores})).status, 403);
   } finally {database.close();}
@@ -504,7 +526,9 @@ test("four verified seats keep rating enabled when seated players are away at th
     const lobby = await call("sync", players[1]);
     assert.deepEqual(lobby.online, [false,true,true,false]);
     assert.deepEqual(lobby.accountSeats, [true,true,true,true]);
-    const started = await call("start", players[1]);
+    const drawing = await call("start", players[1]);
+    assert.deepEqual(drawing.seatDraw.waiting,[0,1,2,3]);
+    const started = await finishRoomSeatDraw(database, room, call, drawing);
     assert.equal(typeof started.rankedId, "string");
     assert.equal(started.state, null);
     assert.deepEqual(started.bots, []);

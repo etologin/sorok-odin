@@ -187,7 +187,7 @@ async function matchView(db, match, game, seat, names) {
     const receipt = await db.prepare("SELECT balances FROM match_rating_changes WHERE match_id = ?").bind(match.id).first();
     if (receipt) state.ratingChanges = JSON.parse(receipt.balances).map(([before, after]) => ({before, after, delta:after - before}));
   }
-  return {seat, version:match.version, hostSeat:match.host_seat, players:names, serverTime:Date.now(), state};
+  return {seat, version:match.version, hostSeat:match.host_seat, players:names, playerIds:JSON.parse(match.roster), serverTime:Date.now(), state};
 }
 
 async function readMatch(db, match, account, body, changed, sendPush) {
@@ -353,6 +353,11 @@ async function endpoint(request, env, path, changed, streamRoom, sendPush) {
     return {players:results};
   }
   if (method === "GET" && path === "/statistics") return playerStatistics(db);
+  if (method === "GET" && path.startsWith("/players/") && idPattern.test(path.slice(9))) {
+    const player = await profile(db, path.slice(9));
+    if (!player) throw new ApiError(404, "Профиль игрока не найден.");
+    return {profile:player};
+  }
   const matchRoute = path.match(/^\/matches\/([0-9a-f-]+)(\/seat)?$/);
   if (matchRoute && idPattern.test(matchRoute[1]) && ["GET", "POST"].includes(method)) {
     const [ , id, seatPath] = matchRoute;

@@ -158,7 +158,7 @@ const TableStickers = (() => {
         return;
       } else {
         const used = (items.reduce((total, item) => total + item.bytes, 0) / 1000000).toLocaleString("ru", {maximumFractionDigits:2});
-        content.innerHTML = `<p class="muted">Сохранено ${items.length} из 12 · ${used} из 30 МБ</p>
+        content.innerHTML = `<p class="muted">Сохранено ${items.length} из 20 · ${used} из 30 МБ</p>
           <ul class="sticker-grid">${items.map(item => tile(item.id, item.name, true)).join("")}</ul>
           <label class="secondary sticker-upload">Добавить файл
             <input id="stickerFile" type="file" accept="image/jpeg,image/png,image/gif,image/webp,.jpg,.jpeg,.png,.gif,.webp" ${busy ? "disabled" : ""}>

@@ -22,7 +22,8 @@ const ServerRoom = (() => {
       previous = snapshot;
       const idle = now - lastChange;
       let delay;
-      if (stream?.connected) delay = game && !game.pause && (["trick", "roll-result"].includes(game.phase) || snapshot.bots?.includes(game.turn)) ? 1100 : 18000;
+      if (snapshot.seatDraw?.endsAt) delay = Math.max(350, snapshot.seatDraw.endsAt - snapshot.chatTime + 100);
+      else if (stream?.connected) delay = game && !game.pause && (["trick", "roll-result"].includes(game.phase) || snapshot.bots?.includes(game.turn)) ? 1100 : 18000;
       else if (snapshot.rankedId) delay = 6500;
       else if (!game || game.pause) delay = idle > 30000 ? 12000 : 4500;
       else if (["trick", "roll-result"].includes(game.phase) || snapshot.bots?.includes(game.turn)) delay = 1500;
